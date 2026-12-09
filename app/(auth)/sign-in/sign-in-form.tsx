@@ -13,14 +13,14 @@ export function SignInForm({
   intent,
   plan = "solo",
   billing = "monthly",
-  extensionCompletionPath,
+  completionPath,
   newAccountsOpen = false,
 }: {
   authCallbackError?: boolean;
   intent?: "trial" | "diagnostic" | null;
   plan?: "solo" | "team";
   billing?: "monthly" | "annual";
-  extensionCompletionPath?: string | null;
+  completionPath?: string | null;
   newAccountsOpen?: boolean;
 }) {
   const t = useTranslations("auth.signIn");
@@ -29,8 +29,8 @@ export function SignInForm({
 
   function getAuthCallbackUrl(): string {
     const callback = new URL("/auth/callback", window.location.origin);
-    if (extensionCompletionPath) {
-      callback.searchParams.set("next", extensionCompletionPath);
+    if (completionPath) {
+      callback.searchParams.set("next", completionPath);
     } else if (intent === "trial") {
       callback.searchParams.set("next", `/api/billing/checkout?plan=${plan}&trial=7&billing=${billing}`);
     } else if (intent === "diagnostic") {

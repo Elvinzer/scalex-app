@@ -8,6 +8,8 @@ import { getCurrentUser, requireUserId } from "@/lib/current-user";
 import { requireOwnerOrRedirect } from "@/lib/team/context";
 import { getRequestLocale, getStoredUserLocale } from "@/lib/i18n/locale";
 import { getTranslations } from "next-intl/server";
+import { getMcpConfig } from "@/lib/mcp/config";
+import { CONSENT_PATH } from "@/lib/mcp/oauth";
 
 import { ApiKeyForm } from "./api-key-form";
 import { DangerZoneForm } from "./danger-zone-form";
@@ -37,12 +39,13 @@ export default async function SettingsPage() {
 
   // storedLocale === null marks an account that predates the language choice:
   // it keeps French and gets the dismissable note, never a replayed onboarding.
-  const [resolvedLocale, storedLocale, tPreferences, tPage, tBooking] = await Promise.all([
+  const [resolvedLocale, storedLocale, tPreferences, tPage, tBooking, tMcp] = await Promise.all([
     getRequestLocale(),
     getStoredUserLocale(),
     getTranslations("settings.preferences"),
     getTranslations("settings.page"),
     getTranslations("app.booking.customization"),
+    getTranslations("auth.mcp"),
   ]);
 
   return (
@@ -181,6 +184,11 @@ export default async function SettingsPage() {
         <Button asChild variant="outline" className="mt-4">
           <Link href="/integrations" prefetch={true}>{tPage("viewIntegrations")}</Link>
         </Button>
+        {getMcpConfig() && (
+          <Button asChild variant="outline" className="mt-4">
+            <Link href={CONSENT_PATH}>{tMcp("title")}</Link>
+          </Button>
+        )}
       </div>
 
       <div id="settings-crmModule" className="sticker-card p-8">

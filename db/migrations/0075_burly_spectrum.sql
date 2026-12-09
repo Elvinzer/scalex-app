@@ -1,0 +1,1 @@
+ALTER TABLE "mcp_oauth_grants" ADD COLUMN "scope" text DEFAULT 'minaly:read' NOT NULL;

@@ -71,6 +71,24 @@ const authUsers = authSchema.table("users", {
   id: uuid("id").primaryKey(),
 });
 
+// Credentials are accessed only by the MCP server through the backend database role.
+export const mcpOAuthGrants = pgTable("mcp_oauth_grants", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  businessId: uuid("business_id").notNull().references(() => businesses.id, { onDelete: "cascade" }),
+  resource: text("resource").notNull(),
+  scope: text("scope").notNull().default("minaly:read"),
+  codeHash: text("code_hash").unique(),
+  codeChallenge: text("code_challenge"),
+  codeExpiresAt: timestamp("code_expires_at", { withTimezone: true }),
+  accessHash: text("access_hash").unique(),
+  accessExpiresAt: timestamp("access_expires_at", { withTimezone: true }),
+  refreshHash: text("refresh_hash").unique(),
+  grantExpiresAt: timestamp("grant_expires_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.userId, table.resource] }),
+  index("mcp_oauth_grants_business_id_idx").on(table.businessId),
+]).enableRLS();
+
 // User-scoped data is account-scoped even when a delegated team member is
 // signed in. This helper is declared before all tables that use it so the
 // Drizzle schema mirrors the RLS contract without relying on declaration

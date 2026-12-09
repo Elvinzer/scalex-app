@@ -2189,7 +2189,7 @@ export async function getCrmKpiSetterAttribution(accountId: string, setterId: st
   return setter ?? null;
 }
 
-export async function getCrmKpiSources(accountId: string, from: Date, to: Date, filters: CrmKpiFilters = {}, asOf = new Date()) {
+async function loadCrmKpiRows(accountId: string, from: Date, to: Date, setterId: string | undefined, asOf: Date) {
   const fromDate = from.toISOString().slice(0, 10);
   const toDate = to.toISOString().slice(0, 10);
   const fromIso = from.toISOString();
@@ -2197,8 +2197,8 @@ export async function getCrmKpiSources(accountId: string, from: Date, to: Date, 
   const eventOccurredAt = sql`coalesce(${crmLeadEvents.occurredAt}, ${crmLeadEvents.createdAt})`;
   const eventCapturedAt = sql`coalesce(${crmLeadEvents.capturedAt}, ${crmLeadEvents.createdAt})`;
   const [setter, eventRows, stageRows, leadRows, callRows, saleRows] = await Promise.all([
-    filters.setterId
-      ? getCrmKpiSetterAttribution(accountId, filters.setterId).then((row) => row ? [row] : [])
+    setterId
+      ? getCrmKpiSetterAttribution(accountId, setterId).then((row) => row ? [row] : [])
       : Promise.resolve([] as CrmKpiSetterAttribution[]),
     db.select({ event: crmLeadEvents, lead: { platform: leads.platform, offerId: leads.offerId, source: leads.source, setterId: leads.setterId } }).from(crmLeadEvents).innerJoin(leads, and(eq(crmLeadEvents.leadId, leads.id), eq(leads.accountId, accountId))).where(and(
       eq(crmLeadEvents.accountId, accountId),
@@ -2230,6 +2230,11 @@ export async function getCrmKpiSources(accountId: string, from: Date, to: Date, 
     )),
     db.select({ sale: sales, lead: { platform: leads.platform, offerId: leads.offerId, source: leads.source, setterId: leads.setterId } }).from(sales).leftJoin(leads, and(eq(sales.leadId, leads.id), eq(leads.accountId, accountId))).where(and(eq(sales.userId, accountId), gte(sales.saleDate, fromDate), lte(sales.saleDate, toDate))),
   ]);
+  return { setter, eventRows, stageRows, leadRows, callRows, saleRows };
+}
+
+function projectCrmKpiRows(rows: Awaited<ReturnType<typeof loadCrmKpiRows>>, filters: CrmKpiFilters, asOf: Date) {
+  const { setter, eventRows, stageRows, leadRows, callRows, saleRows } = rows;
   if (filters.setterId && !setter[0]) return { events: [], stageChanges: [], calls: [], sales: [] };
   const setterActorUserId = setter[0]?.actorUserId;
   const matchesLead = (lead: { platform: CrmPlatform | null; offerId: string | null; source: string; setterId: string | null } | null) => {
@@ -2330,4 +2335,23 @@ export async function getCrmKpiSources(accountId: string, from: Date, to: Date, 
     && (!filters.setterId || setterCohortLeadIds.has(sale.leadId ?? "") || lead?.setterId === filters.setterId))
     .map(({ sale }) => ({ leadId: sale.leadId, saleDate: sale.saleDate, totalPrice: sale.totalPrice }));
   return { events, stageChanges, calls, sales: linkedSales };
+}
+
+export async function getCrmKpiSources(accountId: string, from: Date, to: Date, filters: CrmKpiFilters = {}, asOf = new Date()) {
+  const rows = await loadCrmKpiRows(accountId, from, to, filters.setterId, asOf);
+  return projectCrmKpiRows(rows, filters, asOf);
+}
+
+export async function getCrmKpiSourcesByAcquisition(
+  accountId: string,
+  period: { from: Date; to: Date },
+  sources: readonly string[],
+  setterId: string | undefined,
+  asOf: Date,
+) {
+  const rows = await loadCrmKpiRows(accountId, period.from, period.to, setterId, asOf);
+  return sources.map((source) => ({
+    source,
+    inputs: projectCrmKpiRows(rows, { source, setterId }, asOf),
+  }));
 }

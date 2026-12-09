@@ -6,6 +6,7 @@ import { crmExtensionCompletionPath, readCrmExtensionAuthQuery } from "@/lib/crm
 import { createClient } from "@/lib/supabase/server";
 import { getPostAuthDestination } from "@/lib/team/context";
 import { isEarlyAccessMode } from "@/lib/early-access";
+import { CONSENT_PATH } from "@/lib/mcp/oauth";
 
 import { PublicLocaleSwitcher } from "@/components/i18n/public-locale-switcher";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -24,6 +25,7 @@ export default async function SignInPage({
   const params = await searchParams;
   const extensionAuth = readCrmExtensionAuthQuery(new URLSearchParams({ redirect_uri: params.redirect_uri ?? "", state: params.state ?? "" }));
   const extensionCompletionPath = extensionAuth ? crmExtensionCompletionPath(extensionAuth) : null;
+  const completionPath = params.intent === "mcp" ? CONSENT_PATH : extensionCompletionPath;
   const trialPlan = params.plan === "solo" || params.plan === "team" ? params.plan : "solo";
   const intent = params.intent === "trial" || params.intent === "diagnostic" ? params.intent : null;
   const billing = params.billing === "annual" ? "annual" : "monthly";
@@ -40,14 +42,14 @@ export default async function SignInPage({
     const ensureUserRowPromise =
       typeof email === "string" ? ensureUserRow(userId, email) : Promise.resolve();
     if (typeof email === "string") {
-      if (intent === "trial" || extensionCompletionPath) {
+      if (intent === "trial" || completionPath) {
         await ensureUserRowPromise;
       }
     }
     if (intent === "trial") {
       redirect(`/api/billing/checkout?plan=${trialPlan}&trial=7&billing=${billing}`);
     }
-    if (extensionCompletionPath) redirect(extensionCompletionPath);
+    if (completionPath) redirect(completionPath);
     const [destination] = await Promise.all([
       getPostAuthDestination(userId),
       ensureUserRowPromise,
@@ -69,7 +71,7 @@ export default async function SignInPage({
         intent={intent}
         plan={trialPlan}
         billing={billing}
-        extensionCompletionPath={extensionCompletionPath}
+        completionPath={completionPath}
         newAccountsOpen={newAccountsOpen}
       />
     </main>

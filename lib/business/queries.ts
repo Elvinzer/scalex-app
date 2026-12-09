@@ -30,7 +30,14 @@ async function fetchBusinessProfile(userId: string): Promise<BusinessProfileData
 
   if (!row) return EMPTY_BUSINESS_PROFILE;
 
-  const acquisition = row.acquisition;
+  const defaults = EMPTY_BUSINESS_PROFILE;
+  const acquisition = {
+    ...row.acquisition,
+    platforms: row.acquisition.platforms ?? defaults.acquisition.platforms,
+    leadMagnet: { ...defaults.acquisition.leadMagnet, ...row.acquisition.leadMagnet },
+    vsl: { ...defaults.acquisition.vsl, ...row.acquisition.vsl },
+    setting: { ...defaults.acquisition.setting, ...row.acquisition.setting },
+  };
   const [[{ consentedTestimonials }], catalog, blockCatalog] = await Promise.all([
     db.select({ consentedTestimonials: sql<number>`count(*)` })
       .from(testimonials)
@@ -45,7 +52,7 @@ async function fetchBusinessProfile(userId: string): Promise<BusinessProfileData
   const storedConfigurations = acquisition.configurations ?? {};
 
   return {
-    identity: row.identity,
+    identity: { ...defaults.identity, ...row.identity },
     acquisition: {
       ...acquisition,
       funnels: selection.funnels,
@@ -65,10 +72,11 @@ async function fetchBusinessProfile(userId: string): Promise<BusinessProfileData
       funnelSelectionInferred: !hasExplicitSelection,
       blockSelectionInferred: acquisition.blockSelectionInferred ?? blockSelection.inferred,
     },
-    sales: row.sales,
+    sales: { ...defaults.sales, ...row.sales },
     delivery: {
+      ...defaults.delivery,
       ...row.delivery,
-      testimonials: { ...row.delivery.testimonials, count: Number(consentedTestimonials) },
+      testimonials: { ...defaults.delivery.testimonials, ...row.delivery.testimonials, count: Number(consentedTestimonials) },
     },
   };
 }

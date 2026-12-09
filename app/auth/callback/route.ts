@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { ensureUserRow } from "@/lib/current-user";
 import { createClient } from "@/lib/supabase/server";
 import { getPostAuthDestination } from "@/lib/team/context";
+import { CONSENT_PATH } from "@/lib/mcp/oauth";
 import { z } from "zod";
 
 const authCallbackQuerySchema = z.object({
@@ -15,6 +16,7 @@ const authCallbackQuerySchema = z.object({
 function redirectToSignIn(request: Request) {
   const signInUrl = new URL("/sign-in", request.url);
   signInUrl.searchParams.set("error", "auth_callback");
+  if (new URL(request.url).searchParams.get("next") === CONSENT_PATH) signInUrl.searchParams.set("intent", "mcp");
   return NextResponse.redirect(signInUrl);
 }
 
