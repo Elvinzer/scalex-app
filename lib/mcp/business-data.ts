@@ -113,12 +113,22 @@ export async function getMcpCrmBySource(context: AccountContext, userId: string,
   const rows = teamView || setter
     ? await getCrmKpiSourcesByAcquisition(context.accountId, period, CRM_LEAD_SOURCES, setter?.id, asOf)
     : [];
-  const bySource = rows.map(({ source, inputs }) => {
-    const { messages, callsProposed, callsBooked, callsAttended, noShows, sales, revenue } = computeCrmKpis({ ...inputs, period, asOf });
+  const bySource = rows.flatMap(({ source, inputs }) => {
+    const {
+      messages, responses, qualificationNotes, conversations, valueContent,
+      callsProposed, callsBooked, callsAttended, noShows, sales, revenue,
+      cohortFirstMessages, rates,
+    } = computeCrmKpis({ ...inputs, period, asOf });
+    const counts = {
+      messages, responses, qualificationNotes, conversations, valueContent,
+      callsProposed, callsBooked, callsAttended, noShows, sales, contractedRevenue: revenue,
+    };
+    if (Object.values(counts).every((count) => count === 0)) return [];
+
     const sourceUrl = new URL(url);
     sourceUrl.searchParams.set("source", source);
-    return { source, messages, callsProposed, callsBooked, callsAttended, noShows, sales, contractedRevenue: revenue, sourceUrl: sourceUrl.href };
-  }).filter((row) => row.messages || row.callsProposed || row.callsBooked || row.callsAttended || row.noShows || row.sales);
+    return [{ source, ...counts, cohortFirstMessages, rates, sourceUrl: sourceUrl.href }];
+  });
   return {
     asOf: asOf.toISOString(),
     period: { from: period.from.toISOString(), to: period.to.toISOString() },
