@@ -12,5 +12,6 @@
 ## 3. Verification
 
 - [x] 3.1 Exercise authorization and business tools against a disposable database through production entry points.
-- [ ] 3.2 Run repository checks and verify the consent and disconnect screens in Chrome.
-- [ ] 3.3 Verify the deployed preview and a private ChatGPT installation.
+- [x] 3.2 Verify the consent and disconnect screens in Chrome.
+- [x] 3.3 Pass the full repository test suite.
+- [x] 3.4 Verify the deployed production endpoint and private ChatGPT installation.

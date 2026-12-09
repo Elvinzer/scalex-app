@@ -26,6 +26,7 @@ function shouldKeepWaitingForConversationIdentity(input: {
   profileKeyBeforeWait: string | null;
   profileKey: string | null;
   waitElapsedMs: number;
+  platform?: "linkedin" | "instagram";
 }): unknown {
   const context = createContext({ navigationInput: input });
   runInContext(contentSource.slice(0, mountCode), context);
@@ -96,6 +97,16 @@ describe("CRM extension profile navigation", () => {
       profileKeyBeforeWait: "https://instagram.com/romano0092",
       profileKey: "https://instagram.com/romano0092",
       waitElapsedMs: 1_000,
+    })).toBe(true);
+  });
+
+  it("does not restore the previous LinkedIn chat after the fallback delay", () => {
+    expect(shouldKeepWaitingForConversationIdentity({
+      awaitingProfile: true,
+      profileKeyBeforeWait: "https://linkedin.com/in/previous-contact",
+      profileKey: "https://linkedin.com/in/previous-contact",
+      waitElapsedMs: 5_000,
+      platform: "linkedin",
     })).toBe(true);
   });
 });

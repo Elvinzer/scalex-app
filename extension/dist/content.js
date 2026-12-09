@@ -7,6 +7,8 @@ const minalyDefaultSources = ["instagram", "linkedin", "tiktok", "youtube", "x",
 const minalyResolutionCacheTtlMs = 30000;
 const minalyConversationIdentityWaitMs = 2000;
 const minalyMessagePlaceholderPattern = /message|mensaje|mensaj|nachricht|messagg|mensagem|メッセージ|訊息|消息|сообщен/i;
+const minalyMessageComposerSelector = 'textarea, [contenteditable="true"], [role="textbox"]';
+const minalyLinkedInConversationSelector = ".msg-thread, .msg-overlay-conversation-bubble";
 function minalyIsRecord(value) {
     return typeof value === "object" && value !== null;
 }
@@ -52,10 +54,10 @@ function minalyProfileAnchorPath(anchor, hostname, platform) {
         return null;
     }
 }
-function minalyVisibleProfileHref(hostname, platform) {
-    const selector = platform === "linkedin" ? 'a[href*="/in/"], a[href*="/company/"]' : 'a[href^="/"], a[href*="instagram.com/"]';
+function minalyVisibleProfileHref(hostname) {
+    const selector = 'a[href^="/"], a[href*="instagram.com/"]';
     for (const anchor of Array.from(document.querySelectorAll(selector))) {
-        const result = minalyProfileAnchorPath(anchor, hostname, platform);
+        const result = minalyProfileAnchorPath(anchor, hostname, "instagram");
         if (result)
             return result;
     }
@@ -71,28 +73,52 @@ function minalyIsVisibleElement(element) {
     return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
 }
 function minalyHasVisibleMessageComposer() {
-    return Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).some((composer) => {
-        if (!minalyIsVisibleElement(composer))
-            return false;
-        const label = [composer.getAttribute("aria-label"), composer.getAttribute("placeholder"), composer.getAttribute("data-placeholder")].filter(Boolean).join(" ");
-        return minalyMessagePlaceholderPattern.test(label);
-    });
+    return Array.from(document.querySelectorAll(minalyMessageComposerSelector))
+        .some((composer) => minalyIsVisibleElement(composer) && minalyHasMessagePlaceholder(composer));
+}
+function minalyHasMessagePlaceholder(composer) {
+    const label = [composer.getAttribute("aria-label"), composer.getAttribute("placeholder"), composer.getAttribute("data-placeholder")].filter(Boolean).join(" ");
+    return minalyMessagePlaceholderPattern.test(label);
 }
 function minalyIsConversationSurface(platform) {
+    if (platform === "linkedin" && minalyProfilePath(platform, window.location.pathname))
+        return false;
     return minalyIsMessagingRoute(platform)
         || minalyHasVisibleMessageComposer();
 }
+function minalyVisibleLinkedInConversationProfile() {
+    if (minalyProfilePath("linkedin", window.location.pathname))
+        return null;
+    const scopeSelector = minalyIsMessagingRoute("linkedin") ? ".msg-thread" : ".msg-overlay-conversation-bubble";
+    const profiles = new Map();
+    for (const scope of Array.from(document.querySelectorAll(scopeSelector))) {
+        const hasComposer = Array.from(scope.querySelectorAll(minalyMessageComposerSelector)).some((composer) => composer.closest(minalyLinkedInConversationSelector) === scope
+            && minalyIsVisibleElement(composer)
+            && (composer.closest(".msg-form") || minalyHasMessagePlaceholder(composer)));
+        if (!hasComposer)
+            continue;
+        for (const anchor of Array.from(scope.querySelectorAll('a[href*="/in/"]'))) {
+            if (anchor.closest(minalyLinkedInConversationSelector) !== scope || !minalyIsReliableProfileNameElement(anchor))
+                continue;
+            const header = anchor.closest(".msg-title-bar, .msg-overlay-conversation-bubble__title, header");
+            if (!anchor.matches(".msg-thread__link-to-profile") && !(header && scope.contains(header)))
+                continue;
+            const profile = minalyProfileAnchorPath(anchor, "linkedin.com", "linkedin");
+            if (profile && !profiles.has(profile.path))
+                profiles.set(profile.path, { ...profile, element: anchor });
+        }
+    }
+    // Distinct recipient links can belong to a group or to multiple open chats.
+    return profiles.size === 1 ? profiles.values().next().value ?? null : null;
+}
 function minalyVisibleConversationProfile(platform) {
+    if (platform === "linkedin")
+        return minalyVisibleLinkedInConversationProfile();
     const hostname = window.location.hostname.toLowerCase().replace(/^www\./, "");
-    const selector = platform === "linkedin" ? 'a[href*="/in/"], a[href*="/company/"]' : 'a[href^="/"], a[href*="instagram.com/"]';
+    const selector = 'a[href^="/"], a[href*="instagram.com/"]';
     const anchors = Array.from(document.querySelectorAll(selector));
-    const composers = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
-        .filter((composer) => {
-        if (!minalyIsVisibleElement(composer))
-            return false;
-        const label = [composer.getAttribute("aria-label"), composer.getAttribute("placeholder"), composer.getAttribute("data-placeholder")].filter(Boolean).join(" ");
-        return minalyIsMessagingRoute(platform) || minalyMessagePlaceholderPattern.test(label);
-    });
+    const composers = Array.from(document.querySelectorAll(minalyMessageComposerSelector))
+        .filter((composer) => minalyIsVisibleElement(composer) && (minalyIsMessagingRoute(platform) || minalyHasMessagePlaceholder(composer)));
     let best = null;
     for (const composer of composers) {
         const composerRect = composer.getBoundingClientRect();
@@ -139,17 +165,15 @@ function minalyProfileUrl() {
             return { platform: "instagram", url: `https://instagram.com${conversation.path}`, handle: conversation.handle, nameElement: conversation.element };
         if (minalyIsConversationSurface("instagram"))
             return null;
-        const result = minalyProfilePath("instagram", window.location.pathname) ?? minalyVisibleProfileHref(hostname, "instagram");
+        const result = minalyProfilePath("instagram", window.location.pathname) ?? minalyVisibleProfileHref(hostname);
         return result ? { platform: "instagram", url: `https://instagram.com${result.path}`, handle: result.handle } : null;
     }
     if (hostname === "linkedin.com") {
-        const conversation = minalyVisibleConversationProfile("linkedin");
-        if (conversation)
-            return { platform: "linkedin", url: `https://linkedin.com${conversation.path}`, handle: conversation.handle, nameElement: conversation.element };
-        if (minalyIsConversationSurface("linkedin"))
-            return null;
         const result = minalyProfilePath("linkedin", window.location.pathname);
-        return result ? { platform: "linkedin", url: `https://linkedin.com${result.path}`, handle: result.handle } : null;
+        if (result)
+            return { platform: "linkedin", url: `https://linkedin.com${result.path}`, handle: result.handle };
+        const conversation = minalyVisibleConversationProfile("linkedin");
+        return conversation ? { platform: "linkedin", url: `https://linkedin.com${conversation.path}`, handle: conversation.handle, nameElement: conversation.element } : null;
     }
     return null;
 }
@@ -211,25 +235,35 @@ function minalyVisibleNameHeading(preferredElement) {
     if (platform === "linkedin") {
         const currentProfile = minalyProfilePath("linkedin", window.location.pathname);
         if (currentProfile) {
+            let otherProfileNameVisible = false;
             const verificationKey = "ProfileVerificationTriggerRef-";
             const verificationTriggers = document.querySelectorAll('a[componentkey^="ProfileVerificationTriggerRef-"][aria-haspopup="dialog"]');
             for (const trigger of Array.from(verificationTriggers)) {
-                const key = trigger.getAttribute("componentkey") ?? "";
-                if (minalyLinkedInHandle(key.slice(verificationKey.length)) !== currentProfile.handle)
-                    continue;
                 const name = trigger.querySelector("h1, h2, [role=heading]");
-                if (name && minalyIsReliableProfileNameElement(name))
+                if (!name || !minalyIsReliableProfileNameElement(name))
+                    continue;
+                const key = trigger.getAttribute("componentkey") ?? "";
+                if (minalyLinkedInHandle(key.slice(verificationKey.length)) === currentProfile.handle)
                     return name;
+                otherProfileNameVisible = true;
             }
             const nameLinks = Array.from(document.querySelectorAll('a[href*="/in/"]'))
                 .filter((anchor) => {
                 if (!minalyIsVisibleElement(anchor))
                     return false;
-                if (minalyProfileAnchorPath(anchor, hostname, platform)?.path !== currentProfile.path)
+                const linkedProfile = minalyProfileAnchorPath(anchor, hostname, platform);
+                if (!linkedProfile)
                     return false;
                 const name = anchor.querySelector(".text-heading-xlarge, h1, h2");
                 const label = anchor.textContent?.trim().replace(/\s+/g, " ") ?? "";
-                return Boolean(name || /voir les vérifications de|see .* verification/i.test(label));
+                const hasVerificationLabel = /voir les vérifications de|see .* verification/i.test(label);
+                if (!name && !hasVerificationLabel)
+                    return false;
+                if (linkedProfile.path === currentProfile.path)
+                    return true;
+                if (hasVerificationLabel || anchor.querySelector("h1"))
+                    otherProfileNameVisible = true;
+                return false;
             })
                 .sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top);
             const firstNameLink = nameLinks[0];
@@ -237,6 +271,8 @@ function minalyVisibleNameHeading(preferredElement) {
                 const name = firstNameLink.querySelector(".text-heading-xlarge, h1, h2");
                 return name && minalyIsReliableProfileNameElement(name) ? name : firstNameLink;
             }
+            if (otherProfileNameVisible)
+                return null;
         }
     }
     const identitySelector = platform === "linkedin"
@@ -754,12 +790,12 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         body.append(retry);
         return;
     }
-    if (state === "known" && resolution?.kind === "known" && resolution.lead.messageTestAssignment) {
+    if (state === "known" && profile && resolution?.kind === "known" && resolution.lead.messageTestAssignment) {
         const lead = resolution.lead;
         const assignment = lead.messageTestAssignment;
         if (!assignment)
             return;
-        body.append(minalyProfileCard(lead.displayName, `@${lead.profiles.find((item) => item.platform === assignment.channel)?.normalizedHandle ?? profile?.normalizedHandle ?? ""} · ${minalyPlatformLabel(assignment.channel)}`, lead.canonicalProfileUrl));
+        body.append(minalyProfileCard(lead.displayName, `@${profile.normalizedHandle} · ${minalyPlatformLabel(profile.platform)}`, profile.canonicalProfileUrl));
         if (message === "Modification enregistrée.") {
             body.append(minalyStatusBlock("MODIFICATION ENREGISTRÉE", message, minalyStageLabel(lead.stage), "minaly-status-success"));
         }
@@ -945,7 +981,7 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         return;
     }
     if (resolution.kind === "known") {
-        body.append(minalyProfileCard(resolution.lead.displayName, `Lead existant · ${minalyOutcomeLabel(resolution.lead.outcome)}`, resolution.lead.canonicalProfileUrl));
+        body.append(minalyProfileCard(resolution.lead.displayName, `Lead existant · ${minalyOutcomeLabel(resolution.lead.outcome)}`, profile.canonicalProfileUrl));
         if (resolution.lead.contactState === "new" && !resolution.lead.messageTestAssignment && messageTestStatus === "active") {
             body.append(minalyCallout("AUCUN MESSAGE ATTRIBUÉ", "Les variantes sont attribuées à la création d’un lead pendant un test actif. Cette fiche n’a pas de message à copier.", "minaly-callout-warning"));
         }
@@ -1064,7 +1100,8 @@ function minalyWatchHostPosition(host, handle) {
         scheduled = true;
         window.setTimeout(() => {
             scheduled = false;
-            minalyPositionHost(host, handle);
+            if (host.isConnected)
+                minalyPositionHost(host, handle);
         }, 50);
     });
     observer.observe(document.body, { childList: true, subtree: true });
@@ -1096,7 +1133,17 @@ function minalyShouldReconcileProfileNavigation(input) {
 function minalyShouldKeepWaitingForConversationIdentity(input) {
     return input.awaitingProfile
         && input.profileKey === input.profileKeyBeforeWait
-        && input.waitElapsedMs < minalyConversationIdentityWaitMs;
+        && (input.platform === "linkedin" || input.waitElapsedMs < minalyConversationIdentityWaitMs);
+}
+function minalyNavigationKey(platform) {
+    if (platform !== "linkedin")
+        return window.location.href;
+    return window.location.pathname.match(/^\/messaging\/thread\/[^/]+/i)?.[0]
+        ?? window.location.pathname.replace(/\/$/, "");
+}
+function minalyIsCurrentLinkedInProfile(profile, navigationKey) {
+    return profile.platform !== "linkedin" || (minalyNavigationKey("linkedin") === navigationKey
+        && minalyProfileUrl()?.url === profile.canonicalProfileUrl);
 }
 let minalyUnmount = null;
 function minalyMount() {
@@ -1107,6 +1154,7 @@ function minalyMount() {
     if (!initialProfile)
         return;
     let profile = initialProfile;
+    const navigationKey = minalyNavigationKey(profile.platform);
     const host = document.createElement("div");
     host.id = "minaly-crm-extension";
     const shadow = host.attachShadow({ mode: "closed" });
@@ -1264,7 +1312,17 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
     let successLeadUrl = null;
     let extensionUpdate = null;
     let operationId = 0;
-    const isLinkedInChat = profile.platform === "linkedin" && minalyIsConversationSurface("linkedin");
+    const isLinkedInChat = profile.platform === "linkedin" && Boolean(detected?.nameElement);
+    const ensureCurrentProfile = () => {
+        if (minalyIsCurrentLinkedInProfile(profile, navigationKey))
+            return true;
+        minalyReconcileProfileNavigation();
+        return false;
+    };
+    chatCrmLink.addEventListener("click", (event) => {
+        if (!ensureCurrentProfile())
+            event.preventDefault();
+    });
     const syncChatCrmLink = () => {
         if (!isLinkedInChat || resolution?.kind !== "known") {
             chatCrmLink.hidden = true;
@@ -1285,7 +1343,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
             return;
         const requestId = operationId;
         const result = await minalyRequest("/api/crm/extension/resolve", minalyApiProfile(profile));
-        if (requestId !== operationId || result.status < 200 || result.status >= 300)
+        if (requestId !== operationId || !ensureCurrentProfile() || result.status < 200 || result.status >= 300)
             return;
         const parsed = minalyReadResolution(result.body);
         if (!parsed || parsed.resolution.kind !== "known")
@@ -1311,6 +1369,8 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
         void chrome.runtime.sendMessage({ type: "minaly-apply-update" }).catch(() => undefined);
     };
     const copyMessage = async (assignmentId, text) => {
+        if (!ensureCurrentProfile())
+            return;
         try {
             await navigator.clipboard.writeText(text);
         }
@@ -1319,6 +1379,8 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
             draw();
             return;
         }
+        if (!ensureCurrentProfile())
+            return;
         const requestId = ++operationId;
         state = "loading";
         message = null;
@@ -1382,7 +1444,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
     };
     const resolve = async (requestId) => {
         const result = await minalyRequest("/api/crm/extension/resolve", minalyApiProfile(profile));
-        if (requestId !== operationId)
+        if (requestId !== operationId || !ensureCurrentProfile())
             return false;
         if (result.status === 401) {
             resolutionCrmUrl = null;
@@ -1431,6 +1493,8 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
         return true;
     };
     const resolveAndDraw = async (force = false) => {
+        if (!ensureCurrentProfile())
+            return;
         if (!force && resolution && Date.now() - resolvedAt < minalyResolutionCacheTtlMs) {
             state = resolution.kind;
             message = null;
@@ -1448,6 +1512,8 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
             draw();
     };
     const capture = async (selection) => {
+        if (!ensureCurrentProfile())
+            return;
         const requestId = ++operationId;
         resolution = null;
         manualSearchCandidates = null;
@@ -1543,6 +1609,8 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
         draw();
     };
     const update = async (input) => {
+        if (!ensureCurrentProfile())
+            return;
         const requestId = ++operationId;
         state = "loading";
         message = null;
@@ -1627,6 +1695,8 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
             close();
             return;
         }
+        if (!ensureCurrentProfile())
+            return;
         const current = minalyProfile();
         if (current?.canonicalProfileUrl === profile.canonicalProfileUrl
             && current.displayName !== profile.displayName && current.displayName !== current.normalizedHandle) {
@@ -1647,23 +1717,23 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
     minalyUnmount = unmount;
 }
 minalyMount();
-let minalyLastUrl = window.location.href;
 const minalyLastDetectedProfile = minalyProfileUrl();
 let minalyLastProfileKey = minalyLastDetectedProfile?.url ?? null;
 const minalyLastHostname = window.location.hostname.toLowerCase().replace(/^www\./, "");
-let minalyLastConversationSurface = minalyIsConversationSurface(minalyLastHostname === "linkedin.com" ? "linkedin" : "instagram");
+const minalyPlatform = minalyLastHostname === "linkedin.com" ? "linkedin" : "instagram";
+let minalyLastUrl = minalyNavigationKey(minalyPlatform);
+let minalyLastConversationSurface = minalyIsConversationSurface(minalyPlatform) || Boolean(minalyLastDetectedProfile?.nameElement);
 let minalyAwaitingProfile = false;
 let minalyProfileKeyBeforeNavigationWait = null;
+let minalyLastLinkedInConversationUrl = minalyLastConversationSurface && minalyPlatform === "linkedin" ? minalyLastUrl : null;
 let minalyProfileWaitStartedAt = null;
 let minalyConversationFallbackTimer = null;
 let minalyNavigationCheckScheduled = false;
 const minalyReconcileProfileNavigation = () => {
-    const currentUrl = window.location.href;
+    const currentUrl = minalyNavigationKey(minalyPlatform);
     const urlChanged = currentUrl !== minalyLastUrl;
-    const hostname = window.location.hostname.toLowerCase().replace(/^www\./, "");
-    const platform = hostname === "linkedin.com" ? "linkedin" : "instagram";
-    const conversationSurfaceVisible = minalyIsConversationSurface(platform);
     const detected = minalyProfileUrl();
+    const conversationSurfaceVisible = minalyIsConversationSurface(minalyPlatform) || Boolean(detected?.nameElement);
     const profileKey = detected?.url ?? null;
     const launcherMounted = document.getElementById("minaly-crm-extension")?.isConnected === true;
     if (!minalyShouldReconcileProfileNavigation({
@@ -1677,15 +1747,16 @@ const minalyReconcileProfileNavigation = () => {
     }))
         return;
     if (minalyShouldKeepWaitingForConversationIdentity({
-        awaitingProfile: minalyAwaitingProfile,
+        awaitingProfile: minalyAwaitingProfile && conversationSurfaceVisible && currentUrl !== minalyLastLinkedInConversationUrl,
         profileKeyBeforeWait: minalyProfileKeyBeforeNavigationWait,
         profileKey,
         waitElapsedMs: minalyProfileWaitStartedAt === null ? 0 : Date.now() - minalyProfileWaitStartedAt,
+        platform: minalyPlatform,
     }))
         return;
     if (minalyShouldWaitForConversationIdentity({
         urlChanged,
-        previousConversationSurface: minalyLastConversationSurface,
+        previousConversationSurface: minalyLastConversationSurface && currentUrl !== minalyLastLinkedInConversationUrl,
         conversationSurface: conversationSurfaceVisible,
         previousProfileKey: minalyLastProfileKey,
         profileKey,
@@ -1696,6 +1767,8 @@ const minalyReconcileProfileNavigation = () => {
         minalyProfileWaitStartedAt = Date.now();
         minalyProfileKeyBeforeNavigationWait = minalyLastProfileKey;
         minalyUnmount?.();
+        if (minalyPlatform === "linkedin")
+            return;
         if (minalyConversationFallbackTimer !== null)
             window.clearTimeout(minalyConversationFallbackTimer);
         minalyConversationFallbackTimer = window.setTimeout(() => {
@@ -1736,6 +1809,8 @@ const minalyReconcileProfileNavigation = () => {
     minalyLastUrl = currentUrl;
     minalyLastProfileKey = profileKey;
     minalyLastConversationSurface = conversationSurfaceVisible;
+    if (minalyPlatform === "linkedin")
+        minalyLastLinkedInConversationUrl = conversationSurfaceVisible ? currentUrl : null;
     minalyAwaitingProfile = false;
     minalyProfileWaitStartedAt = null;
     minalyProfileKeyBeforeNavigationWait = null;
@@ -1756,7 +1831,7 @@ const minalyScheduleNavigationCheck = () => {
     }, 120);
 };
 const minalyNavigationObserver = new MutationObserver(() => {
-    const currentUrl = window.location.href;
+    const currentUrl = minalyNavigationKey(minalyPlatform);
     const launcherMounted = document.getElementById("minaly-crm-extension")?.isConnected === true;
     if (minalyShouldReconcileProfileNavigation({
         urlChanged: currentUrl !== minalyLastUrl,
