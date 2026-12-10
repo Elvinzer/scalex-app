@@ -1,7 +1,5 @@
-import type { CrmLeadStage } from "./types";
-
 export type PendingCrmStageOperation = {
-  stage: CrmLeadStage;
+  stage: string;
   idempotencyKey: string;
 };
 
@@ -12,7 +10,7 @@ export type CrmStageOperationResolution =
 export function resolveCrmStageOperation(
   pendingOperations: Map<string, PendingCrmStageOperation>,
   leadId: string,
-  stage: CrmLeadStage,
+  stage: string,
   createIdempotencyKey: () => string,
 ): CrmStageOperationResolution {
   const existing = pendingOperations.get(leadId);

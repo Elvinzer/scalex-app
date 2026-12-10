@@ -1,3 +1,4 @@
+import { crmPipelineColumnIdSchema } from "./pipeline-columns";
 import { z } from "zod";
 
 import { isValidTimeZone } from "@/lib/native-booking/time";
@@ -54,7 +55,7 @@ const crmPipelineFilterSchema = z.object({
 export const crmPipelineSearchRequestSchema = crmPipelineFilterSchema;
 
 export const crmPipelineStagePageRequestSchema = crmPipelineFilterSchema.extend({
-  stage: crmStageSchema,
+  stage: crmPipelineColumnIdSchema,
   offset: z.number().int().min(0).max(100_000),
 });
 

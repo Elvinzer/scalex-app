@@ -2550,6 +2550,12 @@ export const crmEventTypeEnum = pgEnum("crm_event_type", CRM_EVENT_TYPES);
 // text-not-FK convention as sales.offerId, for the same reason (no
 // relational offers table exists). closer is free text, same decision as
 // sales.closer (no closers table — see that column's own comment below).
+// Configuration is written through permission-checked server actions only.
+export const crmPipelineConfigs = pgTable("crm_pipeline_configs", {
+  accountId: uuid("account_id").primaryKey().references(() => businesses.id, { onDelete: "cascade" }),
+  config: jsonb("config").notNull(),
+}).enableRLS();
+
 export const leads = pgTable(
   "leads",
   {
@@ -2580,6 +2586,7 @@ export const leads = pgTable(
     closerUserId: uuid("closer_user_id").references(() => users.id, { onDelete: "set null" }),
     stage: leadStageEnum("stage").notNull().default("nouveau_lead"),
     crmStage: crmLeadStageEnum("crm_stage").notNull().default("first_message_sent"),
+    pipelineColumnId: text("pipeline_column_id"),
     contactState: crmLeadContactStateEnum("contact_state").notNull().default("new"),
     crmOutcome: crmLeadOutcomeEnum("crm_outcome").notNull().default("none"),
     messageOccurredAt: timestamp("message_occurred_at", { withTimezone: true }),
@@ -2611,6 +2618,7 @@ export const leads = pgTable(
     index("leads_setter_idx").on(table.setterId),
     index("leads_account_created_idx").on(table.accountId, table.createdAt),
     index("leads_account_crm_stage_idx").on(table.accountId, table.crmStage),
+    index("leads_account_pipeline_column_idx").on(table.accountId, table.pipelineColumnId),
     index("leads_account_contact_state_idx").on(table.accountId, table.contactState),
     index("leads_account_responded_idx").on(table.accountId, table.respondedAt),
     index("leads_account_phone_normalized_idx").on(table.accountId, table.phoneNormalized),

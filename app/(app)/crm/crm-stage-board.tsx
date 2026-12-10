@@ -8,62 +8,34 @@ import { CrmSourceBadge } from "@/components/crm/crm-source-badge";
 import { Button } from "@/components/ui/button";
 import type { ActiveCloser } from "@/lib/closers/types";
 import type { Offer } from "@/lib/business/types";
-import { CRM_LEAD_SOURCES, CRM_LEAD_STAGES, type CrmLeadListItem, type CrmLeadSource, type CrmLeadStage } from "@/lib/crm/types";
-import type { CrmPipelineStagePages } from "@/lib/crm/queries";
+import { CRM_LEAD_SOURCES, type CrmLeadListItem, type CrmLeadSource, type CrmLeadStage } from "@/lib/crm/types";
+import type { CrmPipelineBoard, CrmLeadPage } from "@/lib/crm/queries";
 import { resolveCrmStageOperation, type PendingCrmStageOperation } from "@/lib/crm/stage-operations";
-import { CRM_STAGE_LABEL_KEYS, CRM_OUTCOME_LABEL_KEYS } from "@/lib/crm/machine";
+import { CRM_OUTCOME_LABEL_KEYS } from "@/lib/crm/machine";
 import { CRM_PIPELINE_STAGE_PAGE_SIZE } from "@/lib/crm/lead-pagination";
 
-import { changeStageAction, getCrmPipelineStagePageAction, getCrmPipelineStagePagesAction } from "./crm-actions";
+import { movePipelineLeadAction, getCrmPipelineStagePageAction, getCrmPipelineStagePagesAction } from "./crm-actions";
 import { CrmLeadDrawer } from "./crm-lead-drawer";
 import { CrmProfileLink } from "./crm-profile-link";
+import { CrmPipelineSettings, PIPELINE_COLOR_CLASSES, pipelineColumnName } from "./crm-pipeline-settings";
+import type { CrmPipelineColumn } from "@/lib/crm/pipeline-columns";
 
 type PipelineSourceFilter = CrmLeadSource | "all";
-type PipelineStagePageState = CrmPipelineStagePages[CrmLeadStage] & { nextOffset: number };
-type PipelinePagesState = Record<CrmLeadStage, PipelineStagePageState>;
+type PipelineStagePageState = CrmLeadPage & { nextOffset: number };
+type PipelinePagesState = Record<string, PipelineStagePageState>;
 
-function toPipelinePagesState(pages: CrmPipelineStagePages): PipelinePagesState {
-  return Object.fromEntries(CRM_LEAD_STAGES.map((stage) => [stage, {
-    ...pages[stage],
-    nextOffset: pages[stage].leads.length,
-  }])) as PipelinePagesState;
+function toPipelinePagesState(pages: CrmPipelineBoard["pages"]): PipelinePagesState {
+  return Object.fromEntries(Object.entries(pages).map(([id, page]) => [id, {
+    ...page,
+    nextOffset: page.leads.length,
+  }]));
 }
 
-function moveLeadInPages(pages: PipelinePagesState, leadId: string, nextStage: CrmLeadStage): PipelinePagesState {
-  const currentStage = CRM_LEAD_STAGES.find((stage) => pages[stage].leads.some((lead) => lead.id === leadId));
-  if (!currentStage || currentStage === nextStage) return pages;
-
-  const currentPage = pages[currentStage];
-  const nextPage = pages[nextStage];
-  const lead = currentPage.leads.find((item) => item.id === leadId);
-  if (!lead) return pages;
-
-  const movedLead = { ...lead, stage: nextStage };
-  const currentLeads = currentPage.leads.filter((item) => item.id !== leadId);
-  const nextLeads = [movedLead, ...nextPage.leads.filter((item) => item.id !== leadId)];
-  const addedToLoadedPage = nextPage.leads.length < CRM_PIPELINE_STAGE_PAGE_SIZE;
-
-  return {
-    ...pages,
-    [currentStage]: {
-      ...currentPage,
-      leads: currentLeads,
-      totalCount: Math.max(0, currentPage.totalCount - 1),
-      nextOffset: Math.max(currentPage.nextOffset - 1, currentLeads.length),
-    },
-    [nextStage]: {
-      ...nextPage,
-      leads: nextLeads,
-      totalCount: nextPage.totalCount + 1,
-      nextOffset: nextPage.nextOffset + (addedToLoadedPage ? 1 : 0),
-    },
-  };
-}
-
-export function CrmStageBoard({ initialPages, setters, offers, closers, canAssign, canManagePipeline, canValidateSale }: { initialPages: CrmPipelineStagePages; setters: Array<{ id: string; name: string; active: boolean }>; offers: Offer[]; closers: ActiveCloser[]; canAssign: boolean; canManagePipeline: boolean; canValidateSale: boolean }) {
+export function CrmStageBoard({ initialBoard, setters, offers, closers, canAssign, canManagePipeline, canValidateSale }: { initialBoard: CrmPipelineBoard; setters: Array<{ id: string; name: string; active: boolean }>; offers: Offer[]; closers: ActiveCloser[]; canAssign: boolean; canManagePipeline: boolean; canValidateSale: boolean }) {
   const t = useTranslations("crm");
-  const [pages, setPages] = useState(() => toPipelinePagesState(initialPages));
-  const [selectedStage, setSelectedStage] = useState<CrmLeadStage>(CRM_LEAD_STAGES[0]);
+  const [columns, setColumns] = useState(initialBoard.columns);
+  const [pages, setPages] = useState(() => toPipelinePagesState(initialBoard.pages));
+  const [selectedStage, setSelectedStage] = useState(initialBoard.columns[0].id);
   const [selectedSource, setSelectedSource] = useState<PipelineSourceFilter>("all");
   const [appliedSource, setAppliedSource] = useState<PipelineSourceFilter>("all");
   const [searchTerm, setSearchTerm] = useState("");
@@ -71,8 +43,8 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
   const [searchError, setSearchError] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [loadingStages, setLoadingStages] = useState<Set<CrmLeadStage>>(() => new Set());
-  const [stageLoadErrors, setStageLoadErrors] = useState<Set<CrmLeadStage>>(() => new Set());
+  const [loadingStages, setLoadingStages] = useState<Set<string>>(() => new Set());
+  const [stageLoadErrors, setStageLoadErrors] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [isPending, startTransition] = useTransition();
@@ -89,6 +61,14 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
   const filtersDirty = searchTerm.trim() !== appliedSearch || selectedSource !== appliedSource;
   const hasAppliedFilters = Boolean(appliedSearch) || appliedSource !== "all";
 
+  const selectedColumn = columns.find(({ id }) => id === selectedStage) ?? columns[0];
+
+  function applyBoard(board: CrmPipelineBoard) {
+    setColumns(board.columns);
+    setPages(toPipelinePagesState(board.pages));
+    setStageLoadErrors(new Set());
+  }
+
   async function applyFilters(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (isSearching || isRefreshing || isPending || loadingStages.size > 0) return;
@@ -104,10 +84,9 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
         setSearchError(true);
         return;
       }
-      setPages(toPipelinePagesState(result.pages));
+      applyBoard(result);
       setAppliedSearch(nextSearch);
       setAppliedSource(selectedSource);
-      setStageLoadErrors(new Set());
       setAnnouncement(t("pipeline.resultsUpdated"));
     } catch {
       setSearchError(true);
@@ -116,7 +95,8 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
     }
   }
 
-  async function loadMore(stage: CrmLeadStage): Promise<void> {
+  async function loadMore(column: CrmPipelineColumn): Promise<void> {
+    const stage = column.id;
     const page = pages[stage];
     if (loadingStages.has(stage) || page.leads.length >= page.totalCount || isSearching || isRefreshing || isPending || filtersDirty) return;
 
@@ -150,7 +130,7 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
           },
         };
       });
-      setAnnouncement(t("pipeline.moreLoaded", { count: result.leads.length, stage: t(CRM_STAGE_LABEL_KEYS[stage]) }));
+      setAnnouncement(t("pipeline.moreLoaded", { count: result.leads.length, stage: pipelineColumnName(column, t) }));
     } catch {
       setStageLoadErrors((current) => new Set(current).add(stage));
     } finally {
@@ -163,41 +143,23 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
   }
 
   function applyDrawerStageChange(leadId: string, stage: CrmLeadStage): void {
-    const previousStage = CRM_LEAD_STAGES.find((candidate) => pages[candidate].leads.some((lead) => lead.id === leadId));
-    setPages((current) => moveLeadInPages(current, leadId, stage));
-    setDrawerLead((current) => current ? { ...current, stage } : null);
-    setSelectedStage(stage);
-    setAnnouncement(t("pipeline.stageUpdated", { stage: t(CRM_STAGE_LABEL_KEYS[stage]) }));
-    if (!previousStage || previousStage === stage) return;
-    void refreshStages([previousStage, stage]);
+    setDrawerLead((current) => current?.id === leadId ? { ...current, stage } : current);
+    void refreshBoard();
   }
 
-  async function refreshStages(stages: CrmLeadStage[]): Promise<void> {
-    const uniqueStages = [...new Set(stages)];
+  async function refreshBoard(): Promise<void> {
     setError(null);
     setIsRefreshing(true);
     try {
-      const results = await Promise.all(uniqueStages.map(async (stage) => ({
-        stage,
-        result: await getCrmPipelineStagePageAction({
-          stage,
-          search: appliedSearch || undefined,
-          source: appliedSource === "all" ? undefined : appliedSource,
-          offset: 0,
-        }),
-      })));
-      if (results.some(({ result }) => result.state !== "ready")) {
+      const result = await getCrmPipelineStagePagesAction({
+        search: appliedSearch || undefined,
+        source: appliedSource === "all" ? undefined : appliedSource,
+      });
+      if (result.state !== "ready") {
         setError(t("pipeline.refreshFailed"));
         return;
       }
-      setPages((current) => {
-        const next = { ...current };
-        for (const { stage, result } of results) {
-          if (result.state !== "ready") continue;
-          next[stage] = { ...result, nextOffset: result.leads.length };
-        }
-        return next;
-      });
+      applyBoard(result);
     } catch {
       setError(t("pipeline.refreshFailed"));
     } finally {
@@ -206,57 +168,33 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
   }
 
   function removeFromPipeline(leadId: string): void {
-    setPages((current) => {
-      const stage = CRM_LEAD_STAGES.find((candidate) => current[candidate].leads.some((lead) => lead.id === leadId));
-      if (!stage) return current;
-      const page = current[stage];
-      const leads = page.leads.filter((lead) => lead.id !== leadId);
-      return {
-        ...current,
-        [stage]: {
-          ...page,
-          leads,
-          totalCount: Math.max(0, page.totalCount - 1),
-          nextOffset: Math.max(page.nextOffset - 1, leads.length),
-        },
-      };
-    });
     setDrawerLead((current) => current?.id === leadId ? null : current);
+    void refreshBoard();
   }
 
-  function move(leadId: string, stage: CrmLeadStage): void {
+  function move(leadId: string, columnId: string): void {
     if (isSearching || isRefreshing || isPending || loadingStages.size > 0 || filtersDirty || inFlightStageMoves.current.has(leadId)) return;
-    const previousStage = CRM_LEAD_STAGES.find((candidate) => pages[candidate].leads.some((lead) => lead.id === leadId));
-    if (!previousStage || previousStage === stage) return;
-    const operation = resolveCrmStageOperation(
-      pendingStageOperations.current,
-      leadId,
-      stage,
-      () => globalThis.crypto.randomUUID(),
-    );
+    const column = columns.find(({ id }) => id === columnId);
+    if (!column || pages[columnId].leads.some((lead) => lead.id === leadId)) return;
+    const operation = resolveCrmStageOperation(pendingStageOperations.current, leadId, columnId, () => crypto.randomUUID());
     if (operation.state === "conflict") {
       setError(t("errors.requestFailed"));
       return;
     }
     inFlightStageMoves.current.add(leadId);
-    const previousPages = pages;
     setError(null);
-    setSelectedStage(stage);
-    setPages((current) => moveLeadInPages(current, leadId, stage));
     startTransition(async () => {
       try {
-        const result = await changeStageAction({ leadId, stage, idempotencyKey: operation.idempotencyKey });
+        const result = await movePipelineLeadAction({ leadId, columnId, operationId: operation.idempotencyKey });
+        pendingStageOperations.current.delete(leadId);
         if (result.error) {
-          setPages(previousPages);
           setError(result.error);
           return;
         }
-        pendingStageOperations.current.delete(leadId);
-        setDrawerLead((current) => current?.id === leadId ? { ...current, stage } : current);
-        await refreshStages([previousStage, stage]);
-        setAnnouncement(t("pipeline.stageUpdated", { stage: t(CRM_STAGE_LABEL_KEYS[stage]) }));
+        setSelectedStage(columnId);
+        await refreshBoard();
+        setAnnouncement(t("pipeline.stageUpdated", { stage: pipelineColumnName(column, t) }));
       } catch {
-        setPages(previousPages);
         setError(t("errors.requestFailed"));
       } finally {
         inFlightStageMoves.current.delete(leadId);
@@ -270,21 +208,23 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
     event.dataTransfer.setData("text/plain", leadId);
   }
 
-  function dropOnStage(event: DragEvent<HTMLElement>, stage: CrmLeadStage): void {
+  function dropOnStage(event: DragEvent<HTMLElement>, stage: string): void {
     event.preventDefault();
     const leadId = event.dataTransfer.getData("text/plain") || draggedLeadId;
     setDraggedLeadId(null);
     if (leadId) move(leadId, stage);
   }
 
-  function stageColumn(stage: CrmLeadStage, viewport: "mobile" | "desktop") {
+  function stageColumn(column: CrmPipelineColumn, viewport: "mobile" | "desktop") {
+    const stage = column.id;
     const page = pages[stage];
     const headingId = `crm-stage-${stage}-${viewport}`;
     const isStageLoading = loadingStages.has(stage);
     const hasStageError = stageLoadErrors.has(stage);
-    return <section key={`${viewport}-${stage}`} className="flex min-w-[240px] flex-col rounded-[var(--radius-card)] border border-border bg-surface-sunken p-3" aria-labelledby={headingId} onDragOver={viewport === "desktop" ? (event) => event.preventDefault() : undefined} onDrop={viewport === "desktop" ? (event) => dropOnStage(event, stage) : undefined}>
+    return <section key={`${viewport}-${stage}`} className="relative flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-card)] border border-border bg-surface-sunken p-3 pt-4 lg:min-w-[220px]" aria-labelledby={headingId} onDragOver={viewport === "desktop" ? (event) => event.preventDefault() : undefined} onDrop={viewport === "desktop" ? (event) => dropOnStage(event, stage) : undefined}>
+      <span aria-hidden="true" className={`absolute inset-x-0 top-0 h-1 ${PIPELINE_COLOR_CLASSES[column.color]}`} />
       <div className="flex items-center justify-between gap-2">
-        <h2 id={headingId} className="text-sm font-bold">{t(CRM_STAGE_LABEL_KEYS[stage])}</h2>
+        <h2 id={headingId} className="min-w-0 break-words text-sm font-bold">{pipelineColumnName(column, t)}</h2>
         <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-bold text-muted-foreground">{page.totalCount}</span>
       </div>
       <div className="mt-3 flex min-h-24 flex-col gap-2">
@@ -305,11 +245,10 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
           </div>
           <label className="mt-3 flex flex-col gap-1 text-xs font-bold text-muted-foreground">
             {t("pipeline.move")}
-            <select aria-label={`${t("pipeline.move")}: ${lead.displayName}`} value={lead.stage} disabled={isPending || isSearching || isRefreshing || loadingStages.size > 0 || filtersDirty} onChange={(event) => {
-              const nextStage = CRM_LEAD_STAGES.find((candidate) => candidate === event.target.value);
-              if (nextStage) move(lead.id, nextStage);
+            <select aria-label={`${t("pipeline.move")}: ${lead.displayName}`} value={stage} disabled={isPending || isSearching || isRefreshing || loadingStages.size > 0 || filtersDirty} onChange={(event) => {
+              move(lead.id, event.target.value);
             }} className="min-h-11 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:border-accent">
-              {CRM_LEAD_STAGES.map((option) => <option key={option} value={option}>{t(CRM_STAGE_LABEL_KEYS[option])}</option>)}
+              {columns.map((option) => <option key={option.id} value={option.id}>{pipelineColumnName(option, t)}</option>)}
             </select>
           </label>
         </article>)}
@@ -317,7 +256,7 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
       </div>
       {page.leads.length < page.totalCount && <div className="mt-3 flex flex-col items-center gap-2">
         {hasStageError && <p className="text-center text-xs text-destructive" role="alert">{t("pipeline.loadFailed")}</p>}
-        <Button type="button" variant="outline" className="min-h-11 w-full" onClick={() => void loadMore(stage)} disabled={isStageLoading || isSearching || isRefreshing || isPending || filtersDirty} aria-busy={isStageLoading}>
+        <Button type="button" variant="outline" className="min-h-11 w-full" onClick={() => void loadMore(column)} disabled={isStageLoading || isSearching || isRefreshing || isPending || filtersDirty} aria-busy={isStageLoading}>
           {isStageLoading ? t("pipeline.loading") : hasStageError ? t("pipeline.retry") : t("pipeline.loadMore", { count: Math.min(CRM_PIPELINE_STAGE_PAGE_SIZE, page.totalCount - page.leads.length) })}
         </Button>
       </div>}
@@ -328,6 +267,12 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
     <div className="flex flex-col gap-4">
       {error && <p className="text-sm font-bold text-state-critical" role="alert">{error}</p>}
       <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
+      {canManagePipeline && <CrmPipelineSettings
+        columns={columns}
+        counts={initialBoard.pages}
+        disabled={isSearching || isRefreshing || isPending || loadingStages.size > 0}
+        onSaved={refreshBoard}
+      />}
       <form onSubmit={(event) => void applyFilters(event)} className="grid gap-3 rounded-[var(--radius-card)] border border-border bg-card p-4 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,0.45fr)] sm:items-end">
         <label className="flex min-w-0 flex-col gap-1 text-xs font-bold text-muted-foreground">
           <span>{t("pipeline.search")}</span>
@@ -347,13 +292,14 @@ export function CrmStageBoard({ initialPages, setters, offers, closers, canAssig
       </form>
       {filtersDirty && <p className="text-sm text-muted-foreground" role="status">{t("pipeline.applyBeforeLoadMore")}</p>}
       <div className="flex gap-2 overflow-x-auto overscroll-x-contain pb-2 lg:hidden" role="group" aria-label={t("pipeline.stageSelector")}>
-        {CRM_LEAD_STAGES.map((stage) => <Button key={stage} type="button" variant="outline" className="min-h-11 gap-2 aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-accent-text" aria-pressed={selectedStage === stage} onClick={() => setSelectedStage(stage)}>
-          <span>{t(CRM_STAGE_LABEL_KEYS[stage])}</span><span className="text-xs text-muted-foreground">{pages[stage].totalCount}</span>
+        {columns.map((column) => <Button key={column.id} type="button" variant="outline" className="min-h-11 shrink-0 gap-2 aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-accent-text" aria-pressed={selectedColumn.id === column.id} onClick={() => setSelectedStage(column.id)}>
+          <span aria-hidden="true" className={`size-2.5 shrink-0 rounded-full ${PIPELINE_COLOR_CLASSES[column.color]}`} />
+          <span>{pipelineColumnName(column, t)}</span><span className="text-xs text-muted-foreground">{pages[column.id].totalCount}</span>
         </Button>)}
       </div>
-      <div className="lg:hidden">{stageColumn(selectedStage, "mobile")}</div>
-      <div className="hidden gap-4 overflow-x-auto pb-2 lg:grid lg:grid-cols-5" role="region" tabIndex={0} aria-label={t("pipeline.title")}>
-        {CRM_LEAD_STAGES.map((stage) => stageColumn(stage, "desktop"))}
+      <div className="lg:hidden">{stageColumn(selectedColumn, "mobile")}</div>
+      <div className="hidden min-w-0 auto-cols-[minmax(220px,1fr)] grid-flow-col gap-4 overflow-x-auto pb-2 lg:grid" role="region" tabIndex={0} aria-label={t("pipeline.title")}>
+        {columns.map((column) => stageColumn(column, "desktop"))}
       </div>
       <p className="hidden text-xs text-muted-foreground lg:block">{t("pipeline.dragHint")}</p>
       <Button asChild variant="outline" className="min-h-11 self-start"><Link href="/crm/leads">{t("pipeline.manageLeads")}</Link></Button>

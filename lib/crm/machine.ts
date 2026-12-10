@@ -26,6 +26,7 @@ export const CRM_EVENT_LABEL_KEYS: Record<CrmEventType, string> = {
   call_proposed: "events.callProposed",
   call_booked: "events.callBooked",
   stage_changed: "events.stageChanged",
+  pipeline_column_changed: "events.pipelineColumnChanged",
   outcome_changed: "events.outcomeChanged",
   no_show_marked: "events.noShowMarked",
   lead_lost: "events.leadLost",

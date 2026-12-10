@@ -71,6 +71,7 @@ export const CRM_EVENT_TYPES = [
   "call_proposed",
   "call_booked",
   "stage_changed",
+  "pipeline_column_changed",
   "outcome_changed",
   "no_show_marked",
   "lead_lost",

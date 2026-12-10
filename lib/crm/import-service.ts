@@ -965,6 +965,7 @@ function rowToTemporaryLead(row: PreparedCrmImportRow, id: string, accountId: st
     closerUserId: null,
     stage: legacyStageForCrmStage(stageForRow(row)),
     crmStage: stageForRow(row),
+    pipelineColumnId: null,
     contactState: "new",
     crmOutcome: outcomeForRow(row),
     messageOccurredAt: importedDate(row, "messageOccurredAt"),

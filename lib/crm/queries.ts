@@ -8,6 +8,7 @@ import { businesses,
   crmCallLinks,
   crmLeadEvents,
   crmLeadProfiles,
+  crmPipelineConfigs,
   crmLeadStageHistory,
   crmMessageAbTestAssignments,
   crmMessageAbTests,
@@ -29,6 +30,8 @@ import { businesses,
 
 import { defaultStageAfterReopen, eventForOutcome, eventForStage, legacyStageForCrmStage } from "./machine";
 import { isCrmKpiEventAttributedToSetter, isReliableFirstMessageEvent, matchesCrmKpiAttribution, type CrmKpiStageChange, type CrmPrimaryKpiMetric } from "./kpis";
+import { CRM_PIPELINE_COLUMN_LIMIT, DEFAULT_CRM_PIPELINE, crmPipelineColumnMutationSchema, crmPipelineConfigSchema, crmPipelineDefaultColumn, crmPipelineSystemStage, type CrmPipelineColumn, type CrmPipelineConfig } from "./pipeline-columns";
+import type { z } from "zod";
 import { normalizeHandle } from "./normalization";
 import type { CrmSaleValidationInput } from "@/lib/sales/schema";
 import type {
@@ -729,30 +732,146 @@ export async function getCrmLeads(accountId: string, filters: CrmLeadFilters = {
 
 export type CrmLeadPage = { leads: CrmLeadListItem[]; totalCount: number };
 
-export type CrmPipelineStagePages = Record<CrmLeadStage, CrmLeadPage>;
+type CrmPipelineFilters = Pick<CrmLeadFilters, "search" | "source">;
 
-export async function getCrmPipelineStagePages(accountId: string, filters: Pick<CrmLeadFilters, "search" | "source"> = {}, pagination: CrmLeadPagination = {}): Promise<CrmPipelineStagePages> {
-  const now = new Date();
+export type CrmPipelineBoard = {
+  columns: CrmPipelineColumn[];
+  pages: Record<string, CrmLeadPage>;
+};
+
+async function getPipelineConfig(accountId: string): Promise<CrmPipelineConfig> {
+  const [row] = await db.select().from(crmPipelineConfigs).where(eq(crmPipelineConfigs.accountId, accountId));
+  return row ? crmPipelineConfigSchema.parse(row.config) : DEFAULT_CRM_PIPELINE;
+}
+
+async function lockPipelineConfig(tx: CrmTransaction, accountId: string): Promise<CrmPipelineConfig> {
+  await tx.insert(crmPipelineConfigs).values({ accountId, config: DEFAULT_CRM_PIPELINE }).onConflictDoNothing();
+  const [row] = await tx.select().from(crmPipelineConfigs).where(eq(crmPipelineConfigs.accountId, accountId)).for("update");
+  return crmPipelineConfigSchema.parse(row.config);
+}
+
+function pipelineColumnCondition(config: CrmPipelineConfig, id: string): SQL {
+  const implicitStages = CRM_LEAD_STAGES.filter((stage) => crmPipelineDefaultColumn(config, stage) === id);
+  return or(
+    eq(leads.pipelineColumnId, id),
+    and(isNull(leads.pipelineColumnId), inArray(leads.crmStage, implicitStages)),
+  ) ?? sql`false`;
+}
+
+async function getPipelineColumnRows(accountId: string, config: CrmPipelineConfig, id: string, filters: CrmPipelineFilters, pagination: CrmLeadPagination) {
+  const conditions = [
+    ...buildCrmLeadConditions(accountId, { ...filters, excludeLost: true }, new Date()),
+    pipelineColumnCondition(config, id),
+  ];
   const limit = normalizeCrmLeadLimit(pagination.limit ?? CRM_PIPELINE_STAGE_PAGE_SIZE);
   const offset = Math.max(pagination.offset ?? 0, 0);
-  const stageRows = await Promise.all(CRM_LEAD_STAGES.map(async (stage) => {
-    const conditions = buildCrmLeadConditions(accountId, { ...filters, stage, excludeLost: true }, now);
-    const [countRows, rows] = await Promise.all([
-      db.select({ value: count() }).from(leads).where(and(...conditions)),
-      db.select({ lead: leads, setterName: setters.name }).from(leads).leftJoin(setters, eq(leads.setterId, setters.id)).where(and(...conditions)).orderBy(desc(leads.updatedAt), asc(leads.id)).limit(limit).offset(offset),
-    ]);
-    return { stage, rows, totalCount: Number(countRows[0]?.value ?? 0) };
-  }));
-  const allItems = await getCrmLeadItemsFromRows(accountId, stageRows.flatMap(({ rows }) => rows));
+  const [countRows, rows] = await Promise.all([
+    db.select({ value: count() }).from(leads).where(and(...conditions)),
+    db.select({ lead: leads, setterName: setters.name }).from(leads).leftJoin(setters, eq(leads.setterId, setters.id)).where(and(...conditions)).orderBy(desc(leads.updatedAt), asc(leads.id)).limit(limit).offset(offset),
+  ]);
+  return { id, rows, totalCount: Number(countRows[0]?.value ?? 0) };
+}
+
+export async function getCrmPipelineStagePages(accountId: string, filters: CrmPipelineFilters = {}, pagination: CrmLeadPagination = {}): Promise<CrmPipelineBoard> {
+  const config = await getPipelineConfig(accountId);
+  const columnRows = await Promise.all(config.columns.map(({ id }) => getPipelineColumnRows(accountId, config, id, filters, pagination)));
+  const allItems = await getCrmLeadItemsFromRows(accountId, columnRows.flatMap(({ rows }) => rows));
   const itemById = new Map(allItems.map((lead) => [lead.id, lead]));
-  const pages = Object.fromEntries(stageRows.map(({ stage, rows, totalCount }) => [stage, {
+  const pages = Object.fromEntries(columnRows.map(({ id, rows, totalCount }) => [id, {
     leads: rows.flatMap(({ lead }) => {
       const item = itemById.get(lead.id);
       return item ? [item] : [];
     }),
     totalCount,
   }]));
-  return pages as CrmPipelineStagePages;
+  return { columns: config.columns, pages };
+}
+
+export async function getCrmPipelineColumnPage(accountId: string, id: string, filters: CrmPipelineFilters, offset: number): Promise<CrmLeadPage | null> {
+  const config = await getPipelineConfig(accountId);
+  if (!config.columns.some((column) => column.id === id)) return null;
+  const { rows, totalCount } = await getPipelineColumnRows(accountId, config, id, filters, { offset });
+  return { leads: await getCrmLeadItemsFromRows(accountId, rows), totalCount };
+}
+
+export async function changeCrmPipelineColumns(accountId: string, actorUserId: string, mutation: z.infer<typeof crmPipelineColumnMutationSchema>): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const config = await lockPipelineConfig(tx, accountId);
+    const columns = [...config.columns];
+    const index = columns.findIndex(({ id }) => id === mutation.id);
+    const redirects = { ...config.redirects };
+
+    if (mutation.type === "add") {
+      if (index >= 0) return true;
+      if (columns.length >= CRM_PIPELINE_COLUMN_LIMIT) return false;
+      columns.push({ id: mutation.id, name: mutation.name, color: mutation.color });
+    } else {
+      if (index < 0) return mutation.type === "remove";
+      const column = columns[index];
+      if (mutation.type === "edit") {
+        if (mutation.name === null && !crmPipelineSystemStage(column.id)) return false;
+        columns[index] = { ...column, name: mutation.name, color: mutation.color };
+      } else if (mutation.type === "reorder") {
+        const nextIndex = index + mutation.direction;
+        if (nextIndex < 0 || nextIndex >= columns.length) return false;
+        columns[index] = columns[nextIndex];
+        columns[nextIndex] = column;
+      } else {
+        const destination = columns.find(({ id }) => id === mutation.destination && id !== column.id);
+        if (!destination) return false;
+        const condition = pipelineColumnCondition(config, column.id);
+        await tx.execute(sql`
+          with moved as (
+            update ${leads}
+            set pipeline_column_id = case when pipeline_column_id is null then null else ${destination.id} end
+            where ${leads.accountId} = ${accountId} and ${condition}
+            returning id
+          )
+          insert into public.crm_lead_events (account_id, lead_id, actor_user_id, type, source, occurred_at, captured_at, metadata)
+          select ${accountId}, id, ${actorUserId}, 'pipeline_column_changed', 'app', now(), now(),
+            jsonb_build_object('fromColumn', ${column.id}::text, 'toColumn', ${destination.id}::text, 'reason', 'column_removed')
+          from moved
+        `);
+        for (const stage of CRM_LEAD_STAGES) {
+          if (crmPipelineDefaultColumn(config, stage) === column.id) redirects[stage] = destination.id;
+        }
+        columns.splice(index, 1);
+      }
+    }
+
+    await tx.update(crmPipelineConfigs).set({ config: { columns, redirects } }).where(eq(crmPipelineConfigs.accountId, accountId));
+    return true;
+  });
+}
+
+export async function moveCrmPipelineLead(accountId: string, leadId: string, columnId: string, actorUserId: string, operationId: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const config = await lockPipelineConfig(tx, accountId);
+    if (!config.columns.some(({ id }) => id === columnId)) return false;
+    const [lead] = await tx.select().from(leads).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId))).for("update");
+    if (!lead || lead.crmOutcome === "lost") return false;
+    const eventKey = `pipeline:${operationId}`;
+    const [previousEvent] = await tx.select({ id: crmLeadEvents.id }).from(crmLeadEvents).where(and(
+      eq(crmLeadEvents.accountId, accountId),
+      eq(crmLeadEvents.leadId, leadId),
+      eq(crmLeadEvents.type, "pipeline_column_changed"),
+      eq(crmLeadEvents.sourceEventKey, eventKey),
+    ));
+    if (previousEvent) return true;
+    const previousColumn = lead.pipelineColumnId ?? crmPipelineDefaultColumn(config, lead.crmStage);
+    if (previousColumn === columnId) return true;
+
+    const systemStage = crmPipelineSystemStage(columnId);
+    if (systemStage) await changeCrmStageInTransaction(tx, accountId, leadId, systemStage, actorUserId, "app", eventKey);
+    await tx.update(leads).set({ pipelineColumnId: systemStage ? null : columnId }).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId)));
+    const movedAt = new Date();
+    await tx.insert(crmLeadEvents).values(eventValues({
+      accountId, leadId, actorUserId, type: "pipeline_column_changed", source: "app",
+      sourceEventKey: eventKey, occurredAt: movedAt, capturedAt: movedAt,
+      metadata: { fromColumn: previousColumn, toColumn: columnId },
+    }));
+    return true;
+  });
 }
 
 export async function getCrmLeadsPage(accountId: string, filters: CrmLeadFilters = {}, pagination: CrmLeadPagination = {}): Promise<CrmLeadPage> {
@@ -1395,30 +1514,32 @@ export async function confirmCrmProfileMatch(accountId: string, leadId: string, 
 }
 
 export async function changeCrmStage(accountId: string, leadId: string, stage: CrmLeadStage, actorUserId: string, source: CrmEventSource = "app", idempotencyKey?: string | null): Promise<CrmLeadListItem | null> {
-  return db.transaction(async (tx) => {
-    const [current] = await tx.select().from(leads).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId))).limit(1);
-    if (!current) return null;
-    const eventKey = idempotencyKey ? `stage:${idempotencyKey}` : null;
-    if (eventKey) {
-      const [existingEvent] = await tx.select({ id: crmLeadEvents.id }).from(crmLeadEvents).where(and(eq(crmLeadEvents.accountId, accountId), eq(crmLeadEvents.leadId, leadId), eq(crmLeadEvents.type, "stage_changed"), eq(crmLeadEvents.sourceEventKey, eventKey))).limit(1);
-      if (existingEvent) return toLeadItem(current);
-    }
-    if (current.crmStage === stage) return toLeadItem(current);
-    const changedAt = new Date();
-    const [updated] = await tx.update(leads).set({
-      crmStage: stage,
-      stage: legacyStageForCrmStage(stage),
-      respondedAt: current.respondedAt ?? (crmStageImpliesResponse(stage) ? changedAt : null),
-      updatedAt: changedAt,
-    }).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId))).returning();
-    await tx.insert(crmLeadStageHistory).values({ accountId, leadId, fromStage: current.crmStage, toStage: stage, actorUserId, responsibleSetterId: current.setterId, source, changedAt });
-    await tx.insert(crmLeadEvents).values(eventValues({ accountId, leadId, actorUserId, type: "stage_changed", source, sourceEventKey: eventKey, occurredAt: changedAt, capturedAt: changedAt, metadata: { fromStage: current.crmStage, toStage: stage, responsibleSetterId: current.setterId } })).onConflictDoNothing();
-    await tx.insert(crmLeadEvents).values(eventValues({ accountId, leadId, actorUserId, type: eventForStage(stage), source, sourceEventKey: eventKey ? `${eventKey}:milestone` : null, occurredAt: changedAt, capturedAt: changedAt, metadata: { source: "manual_stage_change", responsibleSetterId: current.setterId } })).onConflictDoNothing();
-    if (current.crmStage === "first_message_sent" && stage === "conversation_in_progress") {
-      await tx.insert(crmLeadEvents).values(eventValues({ accountId, leadId, actorUserId, type: "response_received", source, sourceEventKey: eventKey ? `${eventKey}:response` : null, occurredAt: changedAt, capturedAt: changedAt, metadata: { responsibleSetterId: current.setterId, confirmedFrom: "stage_change" } })).onConflictDoNothing();
-    }
-    return updated ? toLeadItem(updated) : null;
-  });
+  return db.transaction((tx) => changeCrmStageInTransaction(tx, accountId, leadId, stage, actorUserId, source, idempotencyKey));
+}
+
+async function changeCrmStageInTransaction(tx: CrmTransaction, accountId: string, leadId: string, stage: CrmLeadStage, actorUserId: string, source: CrmEventSource, idempotencyKey?: string | null): Promise<CrmLeadListItem | null> {
+  const [current] = await tx.select().from(leads).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId))).limit(1).for("update");
+  if (!current) return null;
+  const eventKey = idempotencyKey ? `stage:${idempotencyKey}` : null;
+  if (eventKey) {
+    const [existingEvent] = await tx.select({ id: crmLeadEvents.id }).from(crmLeadEvents).where(and(eq(crmLeadEvents.accountId, accountId), eq(crmLeadEvents.leadId, leadId), eq(crmLeadEvents.type, "stage_changed"), eq(crmLeadEvents.sourceEventKey, eventKey))).limit(1);
+    if (existingEvent) return toLeadItem(current);
+  }
+  if (current.crmStage === stage) return toLeadItem(current);
+  const changedAt = new Date();
+  const [updated] = await tx.update(leads).set({
+    crmStage: stage,
+    stage: legacyStageForCrmStage(stage),
+    respondedAt: current.respondedAt ?? (crmStageImpliesResponse(stage) ? changedAt : null),
+    updatedAt: changedAt,
+  }).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId))).returning();
+  await tx.insert(crmLeadStageHistory).values({ accountId, leadId, fromStage: current.crmStage, toStage: stage, actorUserId, responsibleSetterId: current.setterId, source, changedAt });
+  await tx.insert(crmLeadEvents).values(eventValues({ accountId, leadId, actorUserId, type: "stage_changed", source, sourceEventKey: eventKey, occurredAt: changedAt, capturedAt: changedAt, metadata: { fromStage: current.crmStage, toStage: stage, responsibleSetterId: current.setterId } })).onConflictDoNothing();
+  await tx.insert(crmLeadEvents).values(eventValues({ accountId, leadId, actorUserId, type: eventForStage(stage), source, sourceEventKey: eventKey ? `${eventKey}:milestone` : null, occurredAt: changedAt, capturedAt: changedAt, metadata: { source: "manual_stage_change", responsibleSetterId: current.setterId } })).onConflictDoNothing();
+  if (current.crmStage === "first_message_sent" && stage === "conversation_in_progress") {
+    await tx.insert(crmLeadEvents).values(eventValues({ accountId, leadId, actorUserId, type: "response_received", source, sourceEventKey: eventKey ? `${eventKey}:response` : null, occurredAt: changedAt, capturedAt: changedAt, metadata: { responsibleSetterId: current.setterId, confirmedFrom: "stage_change" } })).onConflictDoNothing();
+  }
+  return updated ? toLeadItem(updated) : null;
 }
 
 export async function markCrmContacted(accountId: string, leadId: string, actorUserId: string, source: CrmEventSource = "app", idempotencyKey?: string | null, occurredAt = new Date()): Promise<CrmLeadListItem | null> {
@@ -2202,6 +2323,7 @@ async function loadCrmKpiRows(accountId: string, from: Date, to: Date, setterId:
       : Promise.resolve([] as CrmKpiSetterAttribution[]),
     db.select({ event: crmLeadEvents, lead: { platform: leads.platform, offerId: leads.offerId, source: leads.source, setterId: leads.setterId } }).from(crmLeadEvents).innerJoin(leads, and(eq(crmLeadEvents.leadId, leads.id), eq(leads.accountId, accountId))).where(and(
       eq(crmLeadEvents.accountId, accountId),
+      ne(crmLeadEvents.type, "pipeline_column_changed"),
       or(
         and(
           eq(crmLeadEvents.type, "first_message_sent"),

@@ -7,7 +7,6 @@ import { getActiveClosers } from "@/lib/closers/queries";
 import { hasCrmPermission, requireCrmAccess } from "@/lib/crm/access";
 import { CRM_PIPELINE_STAGE_PAGE_SIZE } from "@/lib/crm/lead-pagination";
 import { getCrmPipelineStagePages, getCrmSetters } from "@/lib/crm/queries";
-import { CRM_LEAD_STAGES } from "@/lib/crm/types";
 import { withDatabaseReadTimeout } from "@/lib/perf/database-read";
 
 import { CrmLeadCaptureForm } from "../crm-lead-capture-form";
@@ -18,7 +17,7 @@ export default async function CrmPipelinePage() {
   const { userId } = await getCurrentUser();
   const access = await requireCrmAccess(userId);
   if (!access) return null;
-  const [pages, setters, offers, closers] = await withDatabaseReadTimeout(
+  const [board, setters, offers, closers] = await withDatabaseReadTimeout(
     () => Promise.all([
       getCrmPipelineStagePages(access.accountId, {}, { limit: CRM_PIPELINE_STAGE_PAGE_SIZE, offset: 0 }),
       getCrmSetters(access.accountId),
@@ -27,7 +26,7 @@ export default async function CrmPipelinePage() {
     ]),
     { operation: "crm-pipeline-data", timeoutMs: 15_000 },
   );
-  const activeLeadCount = CRM_LEAD_STAGES.reduce((total, stage) => total + pages[stage].totalCount, 0);
+  const activeLeadCount = Object.values(board.pages).reduce((total, page) => total + page.totalCount, 0);
 
   return (
     <div className="flex flex-col gap-6">
@@ -35,7 +34,7 @@ export default async function CrmPipelinePage() {
         <div>
           <h1 className="text-2xl font-bold">{t("title")}</h1>
           <p className="mt-1 text-muted-foreground">{t("subtitle")}</p>
-          <p className="mt-1 text-sm text-muted-foreground">{t("activeCount", { count: activeLeadCount, stages: CRM_LEAD_STAGES.length })}</p>
+          <p className="mt-1 text-sm text-muted-foreground">{t("activeCount", { count: activeLeadCount, stages: board.columns.length })}</p>
         </div>
         <span className="text-sm text-muted-foreground">{setters.length} {t("responsible")}</span>
       </div>
@@ -51,7 +50,7 @@ export default async function CrmPipelinePage() {
         </summary>
         <div className="border-t border-border p-4"><CrmLeadCaptureForm offers={offers} setters={setters} /></div>
       </details>
-      <CrmStageBoard initialPages={pages} setters={setters} offers={offers} closers={closers} canAssign={hasCrmPermission(access, "crm:assign")} canManagePipeline={hasCrmPermission(access, "crm:manage-pipeline")} canValidateSale={hasCrmPermission(access, "crm:validate-sale")} />
+      <CrmStageBoard initialBoard={board} setters={setters} offers={offers} closers={closers} canAssign={hasCrmPermission(access, "crm:assign")} canManagePipeline={hasCrmPermission(access, "crm:manage-pipeline")} canValidateSale={hasCrmPermission(access, "crm:validate-sale")} />
     </div>
   );
 }

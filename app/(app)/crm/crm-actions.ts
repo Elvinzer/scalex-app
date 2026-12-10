@@ -19,6 +19,9 @@ import {
   getCrmLead,
   getCrmLeadsPage,
   getCrmPipelineStagePages,
+  getCrmPipelineColumnPage,
+  changeCrmPipelineColumns,
+  moveCrmPipelineLead,
   searchCrmProfileCandidates,
   getCrmBookingLink,
   getCrmInternalBookingSlots,
@@ -40,7 +43,8 @@ import { confirmCrmCallMatch, decideCrmCallMatchSuggestion, generateCrmCallMatch
 import { normalizeCapturedProfile } from "@/lib/crm/normalization";
 import { actionCompletionSchema, actionRescheduleSchema, actionSchema, bookingLinkSchema, captureProfileSchema, changeStageSchema, contactStateSchema, crmCallLeadSearchSchema, crmLeadBrowseRequestSchema, crmLeadCaptureSchema, crmPipelineSearchRequestSchema, crmPipelineStagePageRequestSchema, internalBookingSchema, internalBookingSlotsSchema, internalBookingStatusSchema, leadFieldsSchema, noteSchema, outcomeSchema, qualificationSchema, reopenSchema, responsibilitySchema, responseSchema } from "@/lib/crm/schemas";
 import type { CrmBookingAvailabilityView, CrmCallMatchStatus, CrmCapturedProfile, CrmLeadListItem, CrmMutationResult, CrmProfileResolution } from "@/lib/crm/types";
-import type { CrmPipelineStagePages } from "@/lib/crm/queries";
+import type { CrmPipelineBoard } from "@/lib/crm/queries";
+import { crmPipelineColumnIdSchema, crmPipelineColumnMutationSchema } from "@/lib/crm/pipeline-columns";
 import { CRM_PIPELINE_STAGE_PAGE_SIZE } from "@/lib/crm/lead-pagination";
 import { scheduleNativeBookingSideEffects } from "@/lib/native-booking/booking";
 import { getNativeBookingSideEffectStatus } from "@/lib/native-booking/queries";
@@ -48,7 +52,7 @@ import type { NativeBookingSideEffectStatus } from "@/lib/native-booking/status"
 import { CRM_LEADS_PAGE_SIZE } from "@/lib/crm/lead-pagination";
 
 type ErrorResult = { state: "error"; error: string };
-type CrmErrorKey = "access" | "invalidProfile" | "ambiguousMatch" | "invalidData" | "invalidStage" | "invalidOutcome" | "leadNotFound" | "invalidResponsibility" | "responsibleAccount" | "invalidNote" | "invalidAction" | "cannotCreateAction" | "actionNotFound" | "invalidAssociation" | "leadOrCallNotFound" | "captureFailed" | "callMatchInvalid" | "callMatchExpired" | "callMatchConflict" | "callMatchNotFound" | "callMatchQueueUnavailable" | "bookingUnavailable" | "bookingConflict" | "bookingInvalid";
+type CrmErrorKey = "requestFailed" | "access" | "invalidProfile" | "ambiguousMatch" | "invalidData" | "invalidStage" | "invalidOutcome" | "leadNotFound" | "invalidResponsibility" | "responsibleAccount" | "invalidNote" | "invalidAction" | "cannotCreateAction" | "actionNotFound" | "invalidAssociation" | "leadOrCallNotFound" | "captureFailed" | "callMatchInvalid" | "callMatchExpired" | "callMatchConflict" | "callMatchNotFound" | "callMatchQueueUnavailable" | "bookingUnavailable" | "bookingConflict" | "bookingInvalid";
 
 function mutationError(error: string): ErrorResult {
   return { state: "error", error };
@@ -99,7 +103,7 @@ export async function getCrmLeadsPageAction(input: unknown): Promise<CrmLeadPage
 }
 
 export type CrmPipelineStagePagesActionResult =
-  | { state: "ready"; pages: CrmPipelineStagePages }
+  | ({ state: "ready" } & CrmPipelineBoard)
   | { state: "error" };
 
 export async function getCrmPipelineStagePagesAction(input: unknown): Promise<CrmPipelineStagePagesActionResult> {
@@ -111,8 +115,8 @@ export async function getCrmPipelineStagePagesAction(input: unknown): Promise<Cr
   if (!parsed.success) return { state: "error" };
 
   try {
-    const pages = await getCrmPipelineStagePages(access.accountId, parsed.data, { limit: CRM_PIPELINE_STAGE_PAGE_SIZE, offset: 0 });
-    return { state: "ready", pages };
+    const board = await getCrmPipelineStagePages(access.accountId, parsed.data, { limit: CRM_PIPELINE_STAGE_PAGE_SIZE, offset: 0 });
+    return { state: "ready", ...board };
   } catch {
     return { state: "error" };
   }
@@ -128,11 +132,8 @@ export async function getCrmPipelineStagePageAction(input: unknown): Promise<Crm
 
   try {
     const { stage, search, source, offset } = parsed.data;
-    const page = await getCrmLeadsPage(access.accountId, { stage, search, source, excludeLost: true }, {
-      limit: CRM_PIPELINE_STAGE_PAGE_SIZE,
-      offset,
-    });
-    return { state: "ready", ...page };
+    const page = await getCrmPipelineColumnPage(access.accountId, stage, { search, source }, offset);
+    return page ? { state: "ready", ...page } : { state: "error" };
   } catch {
     return { state: "error" };
   }
@@ -254,6 +255,38 @@ export async function changeStageAction(input: unknown): Promise<CrmMutationResu
   if (!lead) return mutationError(await crmError("leadNotFound"));
   refreshCrm();
   return mutationSaved();
+}
+
+const movePipelineLeadSchema = z.object({
+  leadId: z.string().uuid(),
+  columnId: crmPipelineColumnIdSchema,
+  operationId: z.string().uuid(),
+});
+
+export async function movePipelineLeadAction(input: unknown): Promise<CrmMutationResult> {
+  const userId = await currentUser();
+  if (typeof userId !== "string") return userId;
+  const access = await requireCrmAccess(userId);
+  if (!access) return mutationError(await crmError());
+  const parsed = movePipelineLeadSchema.safeParse(input);
+  if (!parsed.success) return mutationError(await crmError("invalidStage"));
+  const { leadId, columnId, operationId } = parsed.data;
+  if (!await moveCrmPipelineLead(access.accountId, leadId, columnId, userId, operationId)) {
+    return mutationError(await crmError("requestFailed"));
+  }
+  refreshCrm();
+  return mutationSaved();
+}
+
+export async function changePipelineColumnsAction(input: unknown): Promise<boolean> {
+  const userId = await currentUser();
+  if (typeof userId !== "string") return false;
+  const access = await requireCrmPermission(userId, "crm:manage-pipeline");
+  const parsed = crmPipelineColumnMutationSchema.safeParse(input);
+  if (!access || !parsed.success) return false;
+  const saved = await changeCrmPipelineColumns(access.accountId, userId, parsed.data);
+  if (saved) revalidatePath("/crm/pipeline");
+  return saved;
 }
 
 export async function markContactedAction(input: unknown): Promise<CrmMutationResult> {

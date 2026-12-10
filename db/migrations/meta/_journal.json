@@ -533,6 +533,13 @@
       "when": 1796806964663,
       "tag": "0075_burly_spectrum",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796912811838,
+      "tag": "0076_customize_crm_pipeline_columns",
+      "breakpoints": true
     }
   ]
 }
