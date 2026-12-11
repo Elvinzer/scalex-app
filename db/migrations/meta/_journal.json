@@ -540,6 +540,34 @@
       "when": 1796912811838,
       "tag": "0076_customize_crm_pipeline_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1797000729137,
+      "tag": "0077_bouncy_selene",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797001545000,
+      "tag": "0078_realtime_crm_pipeline",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797002477000,
+      "tag": "0079_secure_crm_realtime_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797002964000,
+      "tag": "0080_track_crm_pipeline_placement_revision",
+      "breakpoints": true
     }
   ]
 }

@@ -78,6 +78,9 @@ describe("Minaly CRM Chrome extension contract", () => {
     expect(contentSource).toContain("minalyLeadLink(resolution.lead.id, crmUrl)");
     expect(contentSource).toContain("minalyLeadLink(candidate.id, crmUrl)");
     expect(extensionResolveRouteSource).toContain("crmUrl");
+    expect(extensionResolveRouteSource).toContain("getCrmLeadPipelinePlacement(access.accountId, originalResolution.lead.id)");
+    expect(extensionResolveRouteSource).toContain("pipelinePlacementRevision");
+    expect(extensionResolveRouteSource).toContain("pipelineColumns");
   });
 
   it("reconciles an extension response through the canonical CRM milestone", () => {

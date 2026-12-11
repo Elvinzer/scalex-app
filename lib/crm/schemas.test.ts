@@ -52,6 +52,24 @@ describe("CRM mutation idempotency contracts", () => {
     expect(schema.safeParse({ ...input, idempotencyKey }).success).toBe(true);
   });
 
+  it("keeps extension stage edits compatible while requiring a single placement contract", () => {
+    expect(crmExtensionUpdateSchema.safeParse({ leadId, idempotencyKey, stage: "first_message_sent" }).success).toBe(true);
+    expect(crmExtensionUpdateSchema.safeParse({
+      leadId,
+      idempotencyKey,
+      columnId: actionId,
+      expectedColumnId: "first_message_sent",
+      displayName: "Fixture",
+    }).success).toBe(true);
+    expect(crmExtensionUpdateSchema.safeParse({
+      leadId,
+      idempotencyKey,
+      stage: "first_message_sent",
+      columnId: actionId,
+      displayName: "Fixture",
+    }).success).toBe(false);
+  });
+
   it("validates A/B test content, supported channels, lifecycle actions and send assignment ids", () => {
     const createInput = {
       idempotencyKey,

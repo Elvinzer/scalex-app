@@ -171,6 +171,7 @@ function toLeadItem(
     closerUserId: row.closerUserId,
     saleId: row.saleId,
     stage: row.crmStage,
+    pipelinePlacementRevision: row.pipelinePlacementRevision,
     contactState: row.contactState,
     outcome: row.crmOutcome,
     isNoShow: row.isNoShow,
@@ -736,31 +737,73 @@ type CrmPipelineFilters = Pick<CrmLeadFilters, "search" | "source">;
 
 export type CrmPipelineBoard = {
   columns: CrmPipelineColumn[];
+  outcomes: CrmPipelineConfig["outcomes"];
+  pipelineConfigRevision: number;
   pages: Record<string, CrmLeadPage>;
 };
 
-async function getPipelineConfig(accountId: string): Promise<CrmPipelineConfig> {
+type CrmPipelineSnapshot = { config: CrmPipelineConfig; revision: number };
+
+async function getPipelineSnapshot(accountId: string): Promise<CrmPipelineSnapshot> {
   const [row] = await db.select().from(crmPipelineConfigs).where(eq(crmPipelineConfigs.accountId, accountId));
-  return row ? crmPipelineConfigSchema.parse(row.config) : DEFAULT_CRM_PIPELINE;
+  return row ? { config: crmPipelineConfigSchema.parse(row.config), revision: row.revision } : { config: DEFAULT_CRM_PIPELINE, revision: 1 };
 }
 
-async function lockPipelineConfig(tx: CrmTransaction, accountId: string): Promise<CrmPipelineConfig> {
+async function getPipelineConfig(accountId: string): Promise<CrmPipelineConfig> {
+  return (await getPipelineSnapshot(accountId)).config;
+}
+
+export async function getCrmLeadPipelinePlacement(accountId: string, leadId: string): Promise<{ columnId: string; leadRevision: number; configRevision: number } | null> {
+  const [lead] = await db.select({
+    pipelineColumnId: leads.pipelineColumnId,
+    pipelinePlacementRevision: leads.pipelinePlacementRevision,
+    crmStage: leads.crmStage,
+    crmOutcome: leads.crmOutcome,
+  }).from(leads).where(and(eq(leads.accountId, accountId), eq(leads.id, leadId))).limit(1);
+  if (!lead) return null;
+  const { config, revision: configRevision } = await getPipelineSnapshot(accountId);
+  const columnId = lead.crmOutcome === "sold" && config.outcomes.sold
+    ? config.outcomes.sold
+    : lead.crmOutcome === "lost" && config.outcomes.lost
+      ? config.outcomes.lost
+      : lead.pipelineColumnId ?? crmPipelineDefaultColumn(config, lead.crmStage);
+  return { columnId, leadRevision: lead.pipelinePlacementRevision, configRevision };
+}
+
+export async function getCrmLeadPipelineColumnId(accountId: string, leadId: string): Promise<string | null> {
+  return (await getCrmLeadPipelinePlacement(accountId, leadId))?.columnId ?? null;
+}
+
+async function lockPipelineConfig(tx: CrmTransaction, accountId: string): Promise<CrmPipelineSnapshot> {
   await tx.insert(crmPipelineConfigs).values({ accountId, config: DEFAULT_CRM_PIPELINE }).onConflictDoNothing();
   const [row] = await tx.select().from(crmPipelineConfigs).where(eq(crmPipelineConfigs.accountId, accountId)).for("update");
-  return crmPipelineConfigSchema.parse(row.config);
+  return { config: crmPipelineConfigSchema.parse(row.config), revision: row.revision };
 }
 
 function pipelineColumnCondition(config: CrmPipelineConfig, id: string): SQL {
   const implicitStages = CRM_LEAD_STAGES.filter((stage) => crmPipelineDefaultColumn(config, stage) === id);
-  return or(
-    eq(leads.pipelineColumnId, id),
-    and(isNull(leads.pipelineColumnId), inArray(leads.crmStage, implicitStages)),
-  ) ?? sql`false`;
+  const operational = and(
+    ne(leads.crmOutcome, "lost"),
+    ...(config.outcomes.sold ? [ne(leads.crmOutcome, "sold")] : []),
+    or(
+      eq(leads.pipelineColumnId, id),
+      and(isNull(leads.pipelineColumnId), inArray(leads.crmStage, implicitStages)),
+    ),
+  );
+  const terminal = or(
+    config.outcomes.sold === id ? eq(leads.crmOutcome, "sold") : undefined,
+    config.outcomes.lost === id ? eq(leads.crmOutcome, "lost") : undefined,
+  );
+  return or(operational, terminal) ?? sql`false`;
 }
 
 async function getPipelineColumnRows(accountId: string, config: CrmPipelineConfig, id: string, filters: CrmPipelineFilters, pagination: CrmLeadPagination) {
   const conditions = [
-    ...buildCrmLeadConditions(accountId, { ...filters, excludeLost: true }, new Date()),
+    ...buildCrmLeadConditions(accountId, {
+      ...filters,
+      excludeLost: !config.outcomes.lost,
+      ...(config.outcomes.sold ? { outcome: undefined } : {}),
+    }, new Date()),
     pipelineColumnCondition(config, id),
   ];
   const limit = normalizeCrmLeadLimit(pagination.limit ?? CRM_PIPELINE_STAGE_PAGE_SIZE);
@@ -773,7 +816,7 @@ async function getPipelineColumnRows(accountId: string, config: CrmPipelineConfi
 }
 
 export async function getCrmPipelineStagePages(accountId: string, filters: CrmPipelineFilters = {}, pagination: CrmLeadPagination = {}): Promise<CrmPipelineBoard> {
-  const config = await getPipelineConfig(accountId);
+  const { config, revision } = await getPipelineSnapshot(accountId);
   const columnRows = await Promise.all(config.columns.map(({ id }) => getPipelineColumnRows(accountId, config, id, filters, pagination)));
   const allItems = await getCrmLeadItemsFromRows(accountId, columnRows.flatMap(({ rows }) => rows));
   const itemById = new Map(allItems.map((lead) => [lead.id, lead]));
@@ -784,7 +827,7 @@ export async function getCrmPipelineStagePages(accountId: string, filters: CrmPi
     }),
     totalCount,
   }]));
-  return { columns: config.columns, pages };
+  return { columns: config.columns, outcomes: config.outcomes, pipelineConfigRevision: revision, pages };
 }
 
 export async function getCrmPipelineColumnPage(accountId: string, id: string, filters: CrmPipelineFilters, offset: number): Promise<CrmLeadPage | null> {
@@ -796,12 +839,25 @@ export async function getCrmPipelineColumnPage(accountId: string, id: string, fi
 
 export async function changeCrmPipelineColumns(accountId: string, actorUserId: string, mutation: z.infer<typeof crmPipelineColumnMutationSchema>): Promise<boolean> {
   return db.transaction(async (tx) => {
-    const config = await lockPipelineConfig(tx, accountId);
+    const { config } = await lockPipelineConfig(tx, accountId);
     const columns = [...config.columns];
-    const index = columns.findIndex(({ id }) => id === mutation.id);
+    const index = mutation.type === "outcomes" ? -1 : columns.findIndex(({ id }) => id === mutation.id);
     const redirects = { ...config.redirects };
+    const outcomes = { ...config.outcomes };
 
-    if (mutation.type === "add") {
+    if (mutation.type === "outcomes") {
+      if (mutation.sold && mutation.sold === mutation.lost) return false;
+      if ((mutation.sold && !columns.some(({ id }) => id === mutation.sold)) || (mutation.lost && !columns.some(({ id }) => id === mutation.lost))) return false;
+      if (!columns.some(({ id }) => id === mutation.soldRedirect && id !== mutation.sold && id !== mutation.lost)) return false;
+      if (!columns.some(({ id }) => id === mutation.lostRedirect && id !== mutation.sold && id !== mutation.lost)) return false;
+      outcomes.sold = mutation.sold;
+      outcomes.lost = mutation.lost;
+      for (const stage of CRM_LEAD_STAGES) {
+        const current = crmPipelineDefaultColumn(config, stage);
+        if (current === mutation.sold) redirects[stage] = mutation.soldRedirect;
+        if (current === mutation.lost) redirects[stage] = mutation.lostRedirect;
+      }
+    } else if (mutation.type === "add") {
       if (index >= 0) return true;
       if (columns.length >= CRM_PIPELINE_COLUMN_LIMIT) return false;
       columns.push({ id: mutation.id, name: mutation.name, color: mutation.color });
@@ -835,38 +891,52 @@ export async function changeCrmPipelineColumns(accountId: string, actorUserId: s
         for (const stage of CRM_LEAD_STAGES) {
           if (crmPipelineDefaultColumn(config, stage) === column.id) redirects[stage] = destination.id;
         }
+        if (outcomes.sold === column.id) outcomes.sold = destination.id;
+        if (outcomes.lost === column.id) outcomes.lost = destination.id;
         columns.splice(index, 1);
       }
     }
 
-    await tx.update(crmPipelineConfigs).set({ config: { columns, redirects } }).where(eq(crmPipelineConfigs.accountId, accountId));
+    const parsedConfig = crmPipelineConfigSchema.safeParse({ columns, redirects, outcomes });
+    if (!parsedConfig.success) return false;
+    await tx.update(crmPipelineConfigs).set({ config: parsedConfig.data, revision: sql`${crmPipelineConfigs.revision} + 1` }).where(eq(crmPipelineConfigs.accountId, accountId));
     return true;
   });
 }
 
-export async function moveCrmPipelineLead(accountId: string, leadId: string, columnId: string, actorUserId: string, operationId: string): Promise<boolean> {
+export async function moveCrmPipelineLead(accountId: string, leadId: string, columnId: string, actorUserId: string, operationId: string, expectedColumnId?: string, expectedLeadRevision?: number, expectedConfigRevision?: number, source: CrmEventSource = "app"): Promise<boolean> {
   return db.transaction(async (tx) => {
-    const config = await lockPipelineConfig(tx, accountId);
-    if (!config.columns.some(({ id }) => id === columnId)) return false;
+    const { config, revision: configRevision } = await lockPipelineConfig(tx, accountId);
     const [lead] = await tx.select().from(leads).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId))).for("update");
-    if (!lead || lead.crmOutcome === "lost") return false;
+    if (!lead) return false;
     const eventKey = `pipeline:${operationId}`;
-    const [previousEvent] = await tx.select({ id: crmLeadEvents.id }).from(crmLeadEvents).where(and(
+    const [previousEvent] = await tx.select({ metadata: crmLeadEvents.metadata }).from(crmLeadEvents).where(and(
       eq(crmLeadEvents.accountId, accountId),
       eq(crmLeadEvents.leadId, leadId),
       eq(crmLeadEvents.type, "pipeline_column_changed"),
       eq(crmLeadEvents.sourceEventKey, eventKey),
     ));
-    if (previousEvent) return true;
+    if (previousEvent) {
+      const metadata = previousEvent.metadata as { toColumn?: unknown } | null;
+      return metadata?.toColumn === columnId;
+    }
+    if (lead.crmOutcome === "lost" || lead.crmOutcome === "sold") return false;
+    if (!config.columns.some(({ id }) => id === columnId)) return false;
+    if (config.outcomes.sold === columnId || config.outcomes.lost === columnId) return false;
+    if (expectedLeadRevision !== undefined && lead.pipelinePlacementRevision !== expectedLeadRevision) return false;
+    if (expectedConfigRevision !== undefined && configRevision !== expectedConfigRevision) return false;
     const previousColumn = lead.pipelineColumnId ?? crmPipelineDefaultColumn(config, lead.crmStage);
     if (previousColumn === columnId) return true;
 
+    if (expectedColumnId && previousColumn !== expectedColumnId) return false;
     const systemStage = crmPipelineSystemStage(columnId);
-    if (systemStage) await changeCrmStageInTransaction(tx, accountId, leadId, systemStage, actorUserId, "app", eventKey);
-    await tx.update(leads).set({ pipelineColumnId: systemStage ? null : columnId }).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId)));
+    if (systemStage) await changeCrmStageInTransaction(tx, accountId, leadId, systemStage, actorUserId, source, eventKey);
+    await tx.update(leads).set({
+      pipelineColumnId: systemStage ? null : columnId,
+    }).where(and(eq(leads.id, leadId), eq(leads.accountId, accountId)));
     const movedAt = new Date();
     await tx.insert(crmLeadEvents).values(eventValues({
-      accountId, leadId, actorUserId, type: "pipeline_column_changed", source: "app",
+      accountId, leadId, actorUserId, type: "pipeline_column_changed", source,
       sourceEventKey: eventKey, occurredAt: movedAt, capturedAt: movedAt,
       metadata: { fromColumn: previousColumn, toColumn: columnId },
     }));
@@ -1142,6 +1212,8 @@ export type CreateCrmLeadInput = {
   offerId?: string | null;
   marketingSource?: CrmLeadSource;
   stage?: CrmLeadStage;
+  pipelineColumnId?: string;
+  expectedPipelineConfigRevision?: number;
   responsibleSetterId?: string | null;
   email?: string | null;
   phone?: string | null;
@@ -1173,6 +1245,7 @@ export async function createCrmLead(accountId: string, input: CreateCrmLeadInput
   let result: { lead: CrmLeadListItem; created: boolean };
   try {
     result = await db.transaction(async (tx) => {
+    let pipelineColumnId: string | null = null;
     const [idempotent] = await tx
       .select({ event: crmLeadEvents, lead: leads })
       .from(crmLeadEvents)
@@ -1181,7 +1254,15 @@ export async function createCrmLead(accountId: string, input: CreateCrmLeadInput
       .limit(1);
     if (idempotent) {
       if (idempotent.lead.platform !== input.profile.platform || idempotent.lead.canonicalProfileUrl !== input.profile.canonicalProfileUrl || idempotent.lead.normalizedHandle !== input.profile.normalizedHandle) throw new Error("CRM_IDEMPOTENCY_CONFLICT");
+      if (input.pipelineColumnId && idempotent.lead.pipelineColumnId !== input.pipelineColumnId) throw new Error("CRM_IDEMPOTENCY_CONFLICT");
       return { lead: toLeadItem(idempotent.lead, setter?.name ?? null), created: false };
+    }
+    if (input.pipelineColumnId) {
+      const { config, revision } = await lockPipelineConfig(tx, accountId);
+      if (input.expectedPipelineConfigRevision !== undefined && revision !== input.expectedPipelineConfigRevision) throw new Error("CRM_PIPELINE_CONFIG_STALE");
+      if (!config.columns.some(({ id }) => id === input.pipelineColumnId)) throw new Error("CRM_PIPELINE_COLUMN_CONFLICT");
+      if (config.outcomes.sold === input.pipelineColumnId || config.outcomes.lost === input.pipelineColumnId) throw new Error("CRM_PIPELINE_COLUMN_TERMINAL");
+      pipelineColumnId = input.pipelineColumnId;
     }
 
     const existingIdentity = input.profile.canonicalProfileUrl
@@ -1247,6 +1328,7 @@ export async function createCrmLead(accountId: string, input: CreateCrmLeadInput
       closerUserId: input.closerUserId ?? null,
       stage: legacyStageForCrmStage(stage),
       crmStage: stage,
+      pipelineColumnId,
       contactState,
       crmOutcome: "none",
       respondedAt: crmStageImpliesResponse(stage) ? capturedAt : null,

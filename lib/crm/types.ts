@@ -198,6 +198,7 @@ export type CrmLeadListItem = {
   closer: string | null;
   saleId: string | null;
   stage: CrmLeadStage;
+  pipelinePlacementRevision?: number;
   contactState: CrmContactState;
   outcome: CrmLeadOutcome;
   isNoShow: boolean;

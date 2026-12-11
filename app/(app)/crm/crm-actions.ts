@@ -260,6 +260,9 @@ export async function changeStageAction(input: unknown): Promise<CrmMutationResu
 const movePipelineLeadSchema = z.object({
   leadId: z.string().uuid(),
   columnId: crmPipelineColumnIdSchema,
+  fromColumnId: crmPipelineColumnIdSchema.optional(),
+  expectedLeadRevision: z.number().int().min(1),
+  expectedConfigRevision: z.number().int().min(1),
   operationId: z.string().uuid(),
 });
 
@@ -270,8 +273,8 @@ export async function movePipelineLeadAction(input: unknown): Promise<CrmMutatio
   if (!access) return mutationError(await crmError());
   const parsed = movePipelineLeadSchema.safeParse(input);
   if (!parsed.success) return mutationError(await crmError("invalidStage"));
-  const { leadId, columnId, operationId } = parsed.data;
-  if (!await moveCrmPipelineLead(access.accountId, leadId, columnId, userId, operationId)) {
+  const { leadId, columnId, operationId, fromColumnId, expectedLeadRevision, expectedConfigRevision } = parsed.data;
+  if (!await moveCrmPipelineLead(access.accountId, leadId, columnId, userId, operationId, fromColumnId, expectedLeadRevision, expectedConfigRevision)) {
     return mutationError(await crmError("requestFailed"));
   }
   refreshCrm();

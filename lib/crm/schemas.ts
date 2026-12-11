@@ -93,6 +93,8 @@ export const crmCaptureQualificationSchema = z.object({
   offerId: z.string().trim().max(160).nullable().optional(),
   source: crmLeadSourceSchema.optional(),
   stage: crmStageSchema.optional(),
+  columnId: crmPipelineColumnIdSchema.optional(),
+  expectedConfigRevision: z.number().int().min(1).optional(),
 });
 
 export const crmCaptureCommandSchema = z.object({
@@ -186,13 +188,18 @@ export const crmExtensionUpdateSchema = z.object({
   idempotencyKey: crmIdempotencyKeySchema,
   responseOccurredAt: z.string().datetime({ offset: true }).optional(),
   stage: crmStageSchema.optional(),
+  columnId: crmPipelineColumnIdSchema.optional(),
+  expectedColumnId: crmPipelineColumnIdSchema.optional(),
+  expectedLeadRevision: z.number().int().min(1).optional(),
+  expectedConfigRevision: z.number().int().min(1).optional(),
   displayName: z.string().trim().min(1).max(160).optional(),
   firstName: z.string().trim().max(120).optional(),
   lastName: z.string().trim().max(120).optional(),
   offerId: z.string().trim().max(160).nullable().optional(),
   note: z.string().trim().max(5000).optional(),
   action: actionSchema.pick({ category: true, type: true, title: true, dueAt: true, priority: true }).optional(),
-}).refine((value) => value.responseOccurredAt !== undefined || value.stage !== undefined || value.displayName !== undefined || value.firstName !== undefined || value.lastName !== undefined || value.offerId !== undefined || value.note !== undefined || value.action !== undefined, { message: "At least one update is required." });
+}).refine((value) => value.responseOccurredAt !== undefined || value.stage !== undefined || value.columnId !== undefined || value.displayName !== undefined || value.firstName !== undefined || value.lastName !== undefined || value.offerId !== undefined || value.note !== undefined || value.action !== undefined, { message: "At least one update is required." })
+  .refine((value) => value.stage === undefined || value.columnId === undefined, { message: "Use either the legacy stage or the configured column, not both." });
 
 export const leadsFilterSchema = z.object({
   search: z.string().trim().max(160).optional(),

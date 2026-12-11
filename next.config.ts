@@ -13,6 +13,15 @@ const supabaseOrigin = (() => {
   }
 })();
 
+const supabaseRealtimeOrigin = (() => {
+  try {
+    const url = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "");
+    return `wss://${url.host}`;
+  } catch {
+    return "";
+  }
+})();
+
 const posthogOrigin = (() => {
   try {
     return process.env.NEXT_PUBLIC_POSTHOG_HOST ? new URL(process.env.NEXT_PUBLIC_POSTHOG_HOST).origin : "";
@@ -47,7 +56,7 @@ const csp = [
   // unlike script-src/connect-src above which stay locked to 'self'.
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  `connect-src 'self' https://*.posthog.com${posthogOrigin ? ` ${posthogOrigin}` : ""}${supabaseOrigin ? ` ${supabaseOrigin}` : ""}${isDev ? " ws: wss:" : ""}`,
+  `connect-src 'self' https://*.posthog.com${posthogOrigin ? ` ${posthogOrigin}` : ""}${supabaseOrigin ? ` ${supabaseOrigin}` : ""}${supabaseRealtimeOrigin ? ` ${supabaseRealtimeOrigin}` : ""}${isDev ? " ws: wss:" : ""}`,
   "frame-ancestors 'none'",
   "object-src 'none'",
   "base-uri 'self'",

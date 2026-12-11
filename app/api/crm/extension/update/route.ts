@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getClientIp, isRateLimited } from "@/lib/rate-limit";
 import { readCrmExtensionBody } from "@/lib/crm/extension-http";
 import { getCrmExtensionAccess } from "@/lib/crm/extension-session";
-import { addCrmNote, changeCrmStage, createCrmAction, markCrmResponse, updateCrmLeadFields } from "@/lib/crm/queries";
+import { addCrmNote, changeCrmStage, createCrmAction, getCrmLeadPipelinePlacement, markCrmResponse, moveCrmPipelineLead, updateCrmLeadFields } from "@/lib/crm/queries";
 import { crmExtensionUpdateSchema } from "@/lib/crm/schemas";
 
 export const runtime = "nodejs";
@@ -17,6 +17,23 @@ export async function POST(request: NextRequest) {
   const parsed = crmExtensionUpdateSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: "invalid_update" }, { status: 400 });
   const { leadId, idempotencyKey } = parsed.data;
+  if (parsed.data.columnId) {
+    const placement = parsed.data.expectedColumnId ? null : await getCrmLeadPipelinePlacement(access.accountId, leadId);
+    const fromColumnId = parsed.data.expectedColumnId ?? placement?.columnId;
+    if (!fromColumnId) return NextResponse.json({ error: "lead_not_found" }, { status: 404 });
+    const moved = await moveCrmPipelineLead(
+      access.accountId,
+      leadId,
+      parsed.data.columnId,
+      access.userId,
+      idempotencyKey,
+      fromColumnId,
+      parsed.data.expectedLeadRevision ?? placement?.leadRevision,
+      parsed.data.expectedConfigRevision ?? placement?.configRevision,
+      "extension",
+    );
+    if (!moved) return NextResponse.json({ error: "pipeline_column_conflict" }, { status: 409 });
+  }
   if (parsed.data.responseOccurredAt) {
     const lead = await markCrmResponse(access.accountId, leadId, access.userId, "extension", idempotencyKey, new Date(parsed.data.responseOccurredAt));
     if (!lead) return NextResponse.json({ error: "lead_not_found" }, { status: 404 });

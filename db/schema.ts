@@ -2554,6 +2554,7 @@ export const crmEventTypeEnum = pgEnum("crm_event_type", CRM_EVENT_TYPES);
 export const crmPipelineConfigs = pgTable("crm_pipeline_configs", {
   accountId: uuid("account_id").primaryKey().references(() => businesses.id, { onDelete: "cascade" }),
   config: jsonb("config").notNull(),
+  revision: integer("revision").notNull().default(1),
 }).enableRLS();
 
 export const leads = pgTable(
@@ -2587,6 +2588,7 @@ export const leads = pgTable(
     stage: leadStageEnum("stage").notNull().default("nouveau_lead"),
     crmStage: crmLeadStageEnum("crm_stage").notNull().default("first_message_sent"),
     pipelineColumnId: text("pipeline_column_id"),
+    pipelinePlacementRevision: integer("pipeline_placement_revision").notNull().default(1),
     contactState: crmLeadContactStateEnum("contact_state").notNull().default("new"),
     crmOutcome: crmLeadOutcomeEnum("crm_outcome").notNull().default("none"),
     messageOccurredAt: timestamp("message_occurred_at", { withTimezone: true }),

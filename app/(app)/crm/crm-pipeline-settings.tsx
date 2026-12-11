@@ -39,11 +39,13 @@ const fieldClass = "min-h-11 w-full rounded-md border border-border bg-backgroun
 
 export function CrmPipelineSettings({
   columns,
+  outcomes,
   counts,
   disabled,
   onSaved,
 }: {
   columns: CrmPipelineColumn[];
+  outcomes: { sold: string | null; lost: string | null };
   counts: Record<string, { totalCount: number }>;
   disabled: boolean;
   onSaved: () => Promise<void>;
@@ -170,6 +172,28 @@ export function CrmPipelineSettings({
           </form>
         ) : (
           <div className="mt-4 grid gap-4">
+            <div className="grid gap-3 rounded-md border border-border p-3">
+              <label className="grid gap-1 text-sm font-bold">
+                {t("outcomes.sold")}
+                <select aria-label={t("outcomes.sold")} className={fieldClass} value={outcomes.sold ?? ""} disabled={pending} onChange={(event) => {
+                  const operational = columns.find(({ id }) => id !== event.target.value && id !== outcomes.lost)?.id;
+                  if (operational) save({ type: "outcomes", sold: event.target.value || null, lost: outcomes.lost, soldRedirect: operational, lostRedirect: operational });
+                }}>
+                  <option value="">{t("salesValidation.none")}</option>
+                  {columns.filter(({ id }) => id !== outcomes.lost).map((column) => <option key={column.id} value={column.id}>{pipelineColumnName(column, t)}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1 text-sm font-bold">
+                {t("outcomes.lost")}
+                <select aria-label={t("outcomes.lost")} className={fieldClass} value={outcomes.lost ?? ""} disabled={pending} onChange={(event) => {
+                  const operational = columns.find(({ id }) => id !== outcomes.sold && id !== event.target.value)?.id;
+                  if (operational) save({ type: "outcomes", sold: outcomes.sold, lost: event.target.value || null, soldRedirect: operational, lostRedirect: operational });
+                }}>
+                  <option value="">{t("salesValidation.none")}</option>
+                  {columns.filter(({ id }) => id !== outcomes.sold).map((column) => <option key={column.id} value={column.id}>{pipelineColumnName(column, t)}</option>)}
+                </select>
+              </label>
+            </div>
             <ol className="grid gap-2">
               {columns.map((column, index) => {
                 const name = pipelineColumnName(column, t);

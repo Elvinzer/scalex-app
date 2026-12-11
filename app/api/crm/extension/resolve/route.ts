@@ -4,7 +4,8 @@ import { getClientIp, isRateLimited } from "@/lib/rate-limit";
 import { readCrmExtensionBody } from "@/lib/crm/extension-http";
 import { getBusinessSalesOffers } from "@/lib/business/queries";
 import { getCrmExtensionAccess } from "@/lib/crm/extension-session";
-import { getCrmSetterForActor, resolveCrmProfile } from "@/lib/crm/queries";
+import { getCrmLeadPipelinePlacement, getCrmPipelineStagePages, getCrmSetterForActor, resolveCrmProfile } from "@/lib/crm/queries";
+import { crmPipelineSystemStage } from "@/lib/crm/pipeline-columns";
 import { captureProfileSchema } from "@/lib/crm/schemas";
 import { normalizeCapturedProfile } from "@/lib/crm/normalization";
 import { CRM_LEAD_SOURCES, CRM_LEAD_STAGES } from "@/lib/crm/types";
@@ -24,20 +25,33 @@ export async function POST(request: NextRequest) {
   const profile = normalizeCapturedProfile(parsed.data);
   if (!profile) return NextResponse.json({ error: "invalid_profile" }, { status: 400 });
   const originalResolution = await resolveCrmProfile(access.accountId, profile);
+  const board = await getCrmPipelineStagePages(access.accountId);
+  const pipelineColumns = board.columns.map((column) => ({
+    id: column.id,
+    name: column.name,
+    stage: crmPipelineSystemStage(column.id) ?? null,
+    role: board.outcomes.sold === column.id ? "sold" : board.outcomes.lost === column.id ? "lost" : null,
+  }));
   const messageTestStatus = profile.platform === "instagram" || profile.platform === "linkedin"
     ? await getCrmMessageAbTestChannelStatus(access.accountId, profile.platform)
+    : null;
+  const knownPlacement = originalResolution.kind === "known"
+    ? await getCrmLeadPipelinePlacement(access.accountId, originalResolution.lead.id)
     : null;
   const resolution = originalResolution.kind === "known"
     ? {
         ...originalResolution,
         lead: {
           ...originalResolution.lead,
+          pipelineColumnId: knownPlacement?.columnId ?? originalResolution.lead.stage,
+          pipelinePlacementRevision: knownPlacement?.leadRevision ?? originalResolution.lead.pipelinePlacementRevision,
+          pipelineConfigRevision: board.pipelineConfigRevision,
           messageTestAssignment: await getCrmMessageAbTestAssignmentByLead(access.accountId, originalResolution.lead.id),
         },
       }
     : originalResolution;
   const crmUrl = new URL(request.url).origin;
-  if (resolution.kind !== "unknown") return NextResponse.json({ data: { state: resolution.kind, accountId: access.accountId, crmUrl, messageTestStatus, ...resolution }, resolution, messageTestStatus, accountId: access.accountId });
+  if (resolution.kind !== "unknown") return NextResponse.json({ data: { state: resolution.kind, accountId: access.accountId, crmUrl, pipelineColumns, pipelineConfigRevision: board.pipelineConfigRevision, messageTestStatus, ...resolution }, resolution, messageTestStatus, accountId: access.accountId });
   const [offers, responsible] = await Promise.all([
     getBusinessSalesOffers(access.accountId),
     getCrmSetterForActor(access.accountId, access.userId),
@@ -47,7 +61,9 @@ export async function POST(request: NextRequest) {
     defaultOfferId: offers.length === 1 ? offers[0].id : null,
     sources: CRM_LEAD_SOURCES,
     stages: CRM_LEAD_STAGES,
+    columns: pipelineColumns,
+    pipelineConfigRevision: board.pipelineConfigRevision,
     responsible,
   };
-  return NextResponse.json({ data: { state: resolution.kind, accountId: access.accountId, crmUrl, messageTestStatus, ...resolution, qualification }, resolution, messageTestStatus, qualification, accountId: access.accountId });
+  return NextResponse.json({ data: { state: resolution.kind, accountId: access.accountId, crmUrl, pipelineColumns, pipelineConfigRevision: board.pipelineConfigRevision, messageTestStatus, ...resolution, qualification }, resolution, messageTestStatus, qualification, accountId: access.accountId });
 }

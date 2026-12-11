@@ -396,8 +396,19 @@ function minalyReadQualification(value) {
     const defaultOfferId = typeof value.defaultOfferId === "string" && offers.some((offer) => offer.id === value.defaultOfferId) ? value.defaultOfferId : offers.length === 1 ? offers[0].id : null;
     const sources = Array.isArray(value.sources) ? value.sources.filter((item) => typeof item === "string") : minalyDefaultSources;
     const stages = Array.isArray(value.stages) ? value.stages.filter((item) => typeof item === "string") : minalyDefaultStages;
+    const columns = Array.isArray(value.columns) ? value.columns.flatMap((item) => {
+        if (!minalyIsRecord(item) || typeof item.id !== "string")
+            return [];
+        const role = item.role === "sold" || item.role === "lost" ? item.role : null;
+        return [{
+                id: item.id,
+                name: typeof item.name === "string" ? item.name : null,
+                role,
+                stage: typeof item.stage === "string" ? item.stage : null,
+            }];
+    }) : undefined;
     const responsible = minalyIsRecord(value.responsible) && typeof value.responsible.id === "string" && typeof value.responsible.name === "string" ? { id: value.responsible.id, name: value.responsible.name } : null;
-    return { offers, defaultOfferId, sources, stages, responsible };
+    return { offers, defaultOfferId, sources, stages, columns, pipelineConfigRevision: typeof value.pipelineConfigRevision === "number" ? value.pipelineConfigRevision : undefined, responsible };
 }
 function minalyReadMessageTestAssignment(value) {
     if (!minalyIsRecord(value)
@@ -437,7 +448,7 @@ function minalyReadLead(value, fallbackMessageTestAssignment) {
         || profiles.some((profile) => profile.platform === "linkedin" && profile.normalizedHandle === displayName));
     const matchSignals = Array.isArray(value.matchSignals) ? value.matchSignals.filter((item) => typeof item === "string") : [];
     const messageTestAssignment = minalyReadMessageTestAssignment(value.messageTestAssignment) ?? minalyReadMessageTestAssignment(fallbackMessageTestAssignment);
-    return { id: value.id, displayName: isEncodedLinkedInName ? displayName : value.displayName, canonicalProfileUrl: typeof value.canonicalProfileUrl === "string" ? value.canonicalProfileUrl : null, profiles, whatsappHref: typeof value.whatsappHref === "string" ? value.whatsappHref : null, matchSignals, matchScore: typeof value.matchScore === "number" ? value.matchScore : null, stage: value.stage, outcome: value.outcome, contactState: value.contactState === "contacted" ? "contacted" : "new", messageOccurredAt: typeof value.messageOccurredAt === "string" ? value.messageOccurredAt : null, messageTestAssignment, respondedAt: typeof value.respondedAt === "string" ? value.respondedAt : null, responsibleSetterName: typeof value.responsibleSetterName === "string" ? value.responsibleSetterName : null, nextAction };
+    return { id: value.id, displayName: isEncodedLinkedInName ? displayName : value.displayName, canonicalProfileUrl: typeof value.canonicalProfileUrl === "string" ? value.canonicalProfileUrl : null, profiles, whatsappHref: typeof value.whatsappHref === "string" ? value.whatsappHref : null, matchSignals, matchScore: typeof value.matchScore === "number" ? value.matchScore : null, stage: value.stage, pipelineColumnId: typeof value.pipelineColumnId === "string" ? value.pipelineColumnId : null, pipelinePlacementRevision: typeof value.pipelinePlacementRevision === "number" ? value.pipelinePlacementRevision : undefined, pipelineConfigRevision: typeof value.pipelineConfigRevision === "number" ? value.pipelineConfigRevision : undefined, outcome: value.outcome, contactState: value.contactState === "contacted" ? "contacted" : "new", messageOccurredAt: typeof value.messageOccurredAt === "string" ? value.messageOccurredAt : null, messageTestAssignment, respondedAt: typeof value.respondedAt === "string" ? value.respondedAt : null, responsibleSetterName: typeof value.responsibleSetterName === "string" ? value.responsibleSetterName : null, nextAction };
 }
 function minalyReadCrmUrl(value) {
     if (typeof value !== "string")
@@ -481,7 +492,8 @@ function minalyReadResolution(body) {
     }
     if (kind === "known") {
         const lead = minalyReadLead(raw.lead);
-        return lead ? { resolution: { kind: "known", lead }, qualification: null, accountId: typeof data.accountId === "string" ? data.accountId : typeof body.accountId === "string" ? body.accountId : null, crmUrl, messageTestStatus } : null;
+        const pipeline = minalyReadQualification({ columns: data.pipelineColumns })?.columns;
+        return lead ? { resolution: { kind: "known", lead, columns: pipeline }, qualification: null, accountId: typeof data.accountId === "string" ? data.accountId : typeof body.accountId === "string" ? body.accountId : null, crmUrl, messageTestStatus } : null;
     }
     if (kind === "ambiguous" && minalyIsRecord(raw.profile) && Array.isArray(raw.candidates)) {
         const candidates = raw.candidates.flatMap((candidate) => {
@@ -496,21 +508,40 @@ function minalyReadResolution(body) {
 function minalyStageLabel(stage) {
     return { first_message_sent: "1er message envoyé", conversation_in_progress: "Conversation en cours", value_content_sent: "Contenu de valeur envoyé", call_proposed: "Appel proposé", call_booked: "Appel booké" }[stage] ?? stage;
 }
-function minalyStageSelect(currentStage) {
+function minalyStageSelect(currentStage, columns) {
     const select = document.createElement("select");
     select.className = "minaly-field";
-    for (const stage of minalyDefaultStages) {
-        const option = minalyElement("option", minalyStageLabel(stage));
-        option.value = stage;
-        option.selected = stage === currentStage;
+    const options = columns?.length ? columns.map((column) => ({ id: column.id, label: column.name ?? (column.stage ? minalyStageLabel(column.stage) : column.id), role: column.role })) : minalyDefaultStages.map((stage) => ({ id: stage, label: minalyStageLabel(stage), role: null }));
+    for (const item of options) {
+        const option = minalyElement("option", item.role ? `${item.label} · ${item.role === "sold" ? "Deal gagné" : "Deal perdu"}` : item.label);
+        option.value = item.id;
+        option.selected = item.id === currentStage;
         select.append(option);
     }
     return select;
 }
-function minalyStageUpdateControls(lead, onUpdate) {
-    const stage = minalyStageSelect(lead.stage);
+function minalyStageUpdateControls(lead, onUpdate, columns, crmUrl) {
+    const currentColumnId = lead.pipelineColumnId ?? lead.stage;
+    const stage = minalyStageSelect(currentColumnId, columns);
     const save = minalyButton("Enregistrer les changements", "minaly-primary");
-    save.addEventListener("click", () => onUpdate({ leadId: lead.id, stage: stage.value }));
+    save.addEventListener("click", () => {
+        const selected = columns?.find((column) => column.id === stage.value);
+        if (stage.value !== currentColumnId && selected?.role) {
+            minalyLeadLink(lead.id, crmUrl ?? null)?.click();
+            return;
+        }
+        onUpdate({
+            leadId: lead.id,
+            ...(stage.value !== currentColumnId
+                ? selected ? {
+                    columnId: stage.value,
+                    expectedColumnId: currentColumnId,
+                    ...(lead.pipelinePlacementRevision !== undefined ? { expectedLeadRevision: lead.pipelinePlacementRevision } : {}),
+                    ...(lead.pipelineConfigRevision !== undefined ? { expectedConfigRevision: lead.pipelineConfigRevision } : {}),
+                } : { stage: stage.value }
+                : {}),
+        });
+    });
     return [minalyLabeledField(stage, "Étape"), save];
 }
 function minalyStageImpliesResponse(stage) {
@@ -693,7 +724,7 @@ function minalyUpdateCallout(update, onApplyUpdate) {
     callout.append(action);
     return callout;
 }
-function minalyBuildPanel(shadow, state, resolution, profile, message, messageTestStatus, successLeadUrl, crmUrl, extensionUpdate, manualSearchCandidates, onClose, onOpenAuth, onRetry, onCapture, onUpdate, onSearch, onApplyUpdate, onCopyMessage) {
+function minalyBuildPanel(shadow, state, resolution, profile, message, messageTestStatus, successLeadUrl, crmUrl, extensionUpdate, manualSearchCandidates, captureDraft, onClose, onOpenAuth, onRetry, onCapture, onUpdate, onSearch, onApplyUpdate, onCopyMessage) {
     const panel = shadow.querySelector(".minaly-panel");
     if (!(panel instanceof HTMLElement))
         return;
@@ -835,7 +866,7 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
             copy.addEventListener("click", () => onCopyMessage(assignment.id, assignment.messageSnapshot));
             body.append(copy);
         }
-        body.append(...minalyStageUpdateControls(lead, onUpdate));
+        body.append(...minalyStageUpdateControls(lead, onUpdate, resolution?.kind === "known" ? resolution.columns : undefined, crmUrl));
         const leadLink = minalyLeadLink(lead.id, crmUrl);
         if (leadLink)
             body.append(leadLink);
@@ -904,6 +935,7 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         manualSearch.append(manualSearchCandidates.length > 0 ? candidateCards(manualSearchCandidates) : minalyCallout("AUCUNE CORRESPONDANCE", "Aucune fiche ne correspond dans ton compte.", "minaly-callout-neutral"));
     }
     if (resolution.kind === "unknown") {
+        const qualification = resolution.qualification;
         body.append(minalyProfileCard(profile.displayName, `@${profile.normalizedHandle} · ${minalyPlatformLabel(profile.platform)}`, profile.canonicalProfileUrl));
         body.append(minalyCallout("NOUVEAU LEAD", "Ce profil n’existe pas encore dans ton CRM.", "minaly-callout-neutral"));
         if (messageTestStatus === "active")
@@ -918,10 +950,9 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         body.append(sectionTitle);
         const displayName = document.createElement("input");
         displayName.className = "minaly-field";
-        displayName.value = profile.displayName || profile.normalizedHandle;
+        displayName.value = captureDraft?.displayName ?? (profile.displayName || profile.normalizedHandle);
         displayName.autocomplete = "name";
         body.append(minalyLabeledField(displayName, "Nom affiché"));
-        const qualification = resolution.qualification;
         const offer = document.createElement("select");
         offer.className = "minaly-field";
         const offers = qualification?.offers ?? [];
@@ -935,7 +966,7 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         for (const item of offers) {
             const option = minalyElement("option", item.name);
             option.value = item.id;
-            option.selected = item.id === qualification?.defaultOfferId;
+            option.selected = item.id === (captureDraft?.offerId ?? qualification?.defaultOfferId);
             offer.append(option);
         }
         const source = document.createElement("select");
@@ -943,17 +974,10 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         for (const item of qualification?.sources ?? minalyDefaultSources) {
             const option = minalyElement("option", minalySourceLabel(item));
             option.value = item;
-            option.selected = item === profile.platform;
+            option.selected = item === (captureDraft?.source ?? profile.platform);
             source.append(option);
         }
-        const stage = document.createElement("select");
-        stage.className = "minaly-field";
-        for (const item of qualification?.stages ?? minalyDefaultStages) {
-            const option = minalyElement("option", minalyStageLabel(item));
-            option.value = item;
-            option.selected = item === "first_message_sent";
-            stage.append(option);
-        }
+        const stage = minalyStageSelect(captureDraft?.columnId ?? captureDraft?.stage ?? "first_message_sent", qualification?.columns);
         const qualificationGrid = document.createElement("div");
         qualificationGrid.className = "minaly-field-grid";
         qualificationGrid.append(minalyLabeledField(offer, "Produit"), minalyLabeledField(source, "Source"));
@@ -976,7 +1000,17 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         };
         displayName.addEventListener("input", syncDisplayNameValidity);
         syncDisplayNameValidity();
-        add.addEventListener("click", () => onCapture({ displayName: displayName.value.trim(), offerId: offer.value || null, source: source.value, stage: stage.value }));
+        add.addEventListener("click", () => {
+            const selectedColumn = qualification?.columns?.find((column) => column.id === stage.value);
+            onCapture({
+                displayName: displayName.value.trim(),
+                offerId: offer.value || null,
+                source: source.value,
+                stage: selectedColumn?.stage ?? (qualification?.columns?.length ? "first_message_sent" : stage.value),
+                columnId: selectedColumn?.role ? undefined : selectedColumn?.id,
+                expectedConfigRevision: selectedColumn?.role ? undefined : qualification?.pipelineConfigRevision,
+            });
+        });
         body.append(add);
         return;
     }
@@ -1018,7 +1052,8 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         displayName.value = resolution.lead.displayName;
         displayName.autocomplete = "name";
         body.append(minalyLabeledField(displayName, "Nom affiché"));
-        const stage = minalyStageSelect(resolution.lead.stage);
+        const currentColumnId = resolution.lead.pipelineColumnId ?? resolution.lead.stage;
+        const stage = minalyStageSelect(currentColumnId, resolution.columns);
         body.append(minalyLabeledField(stage, "Étape"));
         const note = document.createElement("textarea");
         note.className = "minaly-field";
@@ -1036,8 +1071,28 @@ function minalyBuildPanel(shadow, state, resolution, profile, message, messageTe
         body.append(actionGrid);
         const save = minalyButton("Enregistrer les changements", "minaly-primary");
         save.addEventListener("click", () => {
+            const selectedColumn = resolution.columns?.find((column) => column.id === stage.value);
+            if (stage.value !== currentColumnId && selectedColumn?.role) {
+                minalyLeadLink(resolution.lead.id, crmUrl)?.click();
+                return;
+            }
             const action = actionTitle.value.trim() && actionDue.value ? { category: "prospecting", type: "follow_up", title: actionTitle.value.trim(), dueAt: new Date(actionDue.value).toISOString(), priority: 0 } : undefined;
-            onUpdate({ leadId: resolution.lead.id, stage: stage.value, displayName: displayName.value.trim(), note: note.value.trim() || undefined, action });
+            onUpdate({
+                leadId: resolution.lead.id,
+                ...(stage.value !== currentColumnId
+                    ? selectedColumn
+                        ? {
+                            columnId: stage.value,
+                            expectedColumnId: currentColumnId,
+                            ...(resolution.lead.pipelinePlacementRevision !== undefined ? { expectedLeadRevision: resolution.lead.pipelinePlacementRevision } : {}),
+                            ...(resolution.lead.pipelineConfigRevision !== undefined ? { expectedConfigRevision: resolution.lead.pipelineConfigRevision } : {}),
+                        }
+                        : { stage: stage.value }
+                    : {}),
+                displayName: displayName.value.trim(),
+                note: note.value.trim() || undefined,
+                action,
+            });
         });
         body.append(save);
         return;
@@ -1303,6 +1358,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
     const stopHostPositionWatch = minalyWatchHostPosition(host, profile.normalizedHandle);
     let state = "closed";
     let resolution = null;
+    let captureDraft = null;
     let resolutionCrmUrl = null;
     let resolutionAccountId = null;
     let manualSearchCandidates = null;
@@ -1440,7 +1496,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
                 panel.showPopover();
         }
         button.setAttribute("aria-expanded", String(state !== "closed"));
-        minalyBuildPanel(shadow, state, resolution, profile, message, messageTestStatus, successLeadUrl, resolutionCrmUrl, extensionUpdate, manualSearchCandidates, close, openAuth, () => void resolveAndDraw(true), (selection) => void capture(selection), (input) => void update(input), (query) => void search(query), applyUpdate, (assignmentId, text) => void copyMessage(assignmentId, text));
+        minalyBuildPanel(shadow, state, resolution, profile, message, messageTestStatus, successLeadUrl, resolutionCrmUrl, extensionUpdate, manualSearchCandidates, captureDraft, close, openAuth, () => void resolveAndDraw(true), (selection) => void capture(selection), (input) => void update(input), (query) => void search(query), applyUpdate, (assignmentId, text) => void copyMessage(assignmentId, text));
     };
     const resolve = async (requestId) => {
         const result = await minalyRequest("/api/crm/extension/resolve", minalyApiProfile(profile));
@@ -1482,6 +1538,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
         if (resolutionAccountId && parsed.accountId && resolutionAccountId !== parsed.accountId) {
             resolution = null;
             manualSearchCandidates = null;
+            captureDraft = null;
         }
         resolutionAccountId = parsed.accountId;
         resolutionCrmUrl = parsed.crmUrl;
@@ -1514,6 +1571,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
     const capture = async (selection) => {
         if (!ensureCurrentProfile())
             return;
+        captureDraft = selection;
         const requestId = ++operationId;
         resolution = null;
         manualSearchCandidates = null;
@@ -1522,7 +1580,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
         message = null;
         draw();
         const selectedProfile = selection.displayName === undefined ? profile : minalyProfileWithDisplayName(profile, selection.displayName);
-        const result = await minalyRequest("/api/crm/extension/capture", { decision: selection.leadId ? "confirm_match" : "create_new", candidateLeadId: selection.leadId, separateFromCandidates: selection.separateFromCandidates, idempotencyKey: profile.sourceEventKey, profile: minalyApiProfile(selectedProfile), qualification: { offerId: selection.offerId ?? null, source: selection.source ?? profile.platform, stage: selection.stage ?? "first_message_sent" } });
+        const result = await minalyRequest("/api/crm/extension/capture", { decision: selection.leadId ? "confirm_match" : "create_new", candidateLeadId: selection.leadId, separateFromCandidates: selection.separateFromCandidates, idempotencyKey: profile.sourceEventKey, profile: minalyApiProfile(selectedProfile), qualification: { offerId: selection.offerId ?? null, source: selection.source ?? profile.platform, stage: selection.stage ?? "first_message_sent", columnId: selection.columnId, expectedConfigRevision: selection.expectedConfigRevision } });
         if (requestId !== operationId)
             return;
         if (result.status === 401) {
@@ -1542,6 +1600,14 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
             return;
         }
         if (result.status === 409) {
+            const errorCode = minalyIsRecord(result.body) && typeof result.body.error === "string" ? result.body.error : "";
+            if (errorCode === "pipeline_column_conflict" || errorCode === "pipeline_config_stale") {
+                if (!(await resolve(requestId)) || requestId !== operationId)
+                    return;
+                message = "Les étapes ont changé dans le CRM. La liste a été actualisée; vérifie l’étape avant de réessayer.";
+                draw();
+                return;
+            }
             state = "ambiguous";
             message = "Une décision explicite est nécessaire.";
             draw();
@@ -1556,6 +1622,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
             return;
         }
         const data = minalyIsRecord(result.body.data) ? result.body.data : result.body;
+        captureDraft = null;
         const leadId = typeof data.leadId === "string" ? data.leadId : null;
         if (!leadId) {
             message = "Réponse CRM invalide.";
@@ -1634,6 +1701,14 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
             draw();
             return;
         }
+        if (result.status === 409 && minalyIsRecord(result.body) && result.body.error === "pipeline_column_conflict") {
+            if (!(await resolve(requestId)) || requestId !== operationId)
+                return;
+            state = resolution?.kind ?? "known";
+            message = "Cette étape a changé dans le CRM. La fiche a été actualisée. Vérifie l’étape avant de réessayer.";
+            draw();
+            return;
+        }
         if (result.status < 200 || result.status >= 300) {
             message = "Impossible d’enregistrer la modification.";
             state = "error";
@@ -1660,6 +1735,7 @@ textarea.minaly-field { min-height: 72px; resize: vertical; }
         if (messageValue.type === "minaly-authenticated") {
             operationId += 1;
             resolution = null;
+            captureDraft = null;
             resolutionCrmUrl = null;
             resolutionAccountId = null;
             manualSearchCandidates = null;

@@ -46,10 +46,13 @@ export async function POST(request: NextRequest) {
       const offers = await getBusinessSalesOffers(access.accountId);
       return offers.length === 1 ? offers[0].id : null;
     })();
-    const result = await createCrmLead(access.accountId, { profile, actorUserId: access.userId, offerId, marketingSource: parsed.data.qualification?.source, stage: parsed.data.qualification?.stage, source: "extension", sourceEventKey: parsed.data.profile.sourceEventKey ?? null, idempotencyKey: parsed.data.idempotencyKey });
+    const result = await createCrmLead(access.accountId, { profile, actorUserId: access.userId, offerId, marketingSource: parsed.data.qualification?.source, stage: parsed.data.qualification?.stage, pipelineColumnId: parsed.data.qualification?.columnId, expectedPipelineConfigRevision: parsed.data.qualification?.expectedConfigRevision, source: "extension", sourceEventKey: parsed.data.profile.sourceEventKey ?? null, idempotencyKey: parsed.data.idempotencyKey });
     const lead = { ...result.lead, messageTestAssignment: result.messageTestAssignment };
     return NextResponse.json({ data: { leadId: result.lead.id, profileUrl: result.lead.canonicalProfileUrl, created: result.created, lead, messageTestAssignment: result.messageTestAssignment, crmUrl: new URL(request.url).origin }, leadId: result.lead.id, profileUrl: result.lead.canonicalProfileUrl, created: result.created, lead, messageTestAssignment: result.messageTestAssignment, crmUrl: new URL(request.url).origin });
     } catch (error) {
+      if (error instanceof Error && error.message === "CRM_PIPELINE_COLUMN_CONFLICT") return NextResponse.json({ error: "pipeline_column_conflict" }, { status: 409 });
+      if (error instanceof Error && error.message === "CRM_PIPELINE_CONFIG_STALE") return NextResponse.json({ error: "pipeline_config_stale" }, { status: 409 });
+      if (error instanceof Error && error.message === "CRM_PIPELINE_COLUMN_TERMINAL") return NextResponse.json({ error: "pipeline_terminal_confirmation_required" }, { status: 422 });
       if (error instanceof Error && error.message === "CRM_IDEMPOTENCY_CONFLICT") return NextResponse.json({ error: "idempotency_conflict" }, { status: 409 });
       if (error instanceof Error && error.message === "CRM_PROFILE_CONFLICT") return NextResponse.json({ error: "profile_conflict" }, { status: 409 });
       return NextResponse.json({ error: "capture_failed" }, { status: 500 });
