@@ -227,6 +227,15 @@ describe("CRM extension profile name extraction", () => {
     }
   });
 
+  it.each([
+    ["l%E2%80%99iarchitect-agence-conseils-ia-2043bb38b", "l’iarchitect-agence-conseils-ia-2043bb38b", "l%e2%80%99iarchitect-agence-conseils-ia-2043bb38b"],
+    ["o%27connor", "o'connor", "o%27connor"],
+  ])("recognizes LinkedIn profile %s with an apostrophe", (encoded, readable, canonical) => {
+    for (const slug of [encoded, readable]) {
+      expect(extractLinkedInPath(`/in/${slug}/`)).toEqual({ path: `/in/${canonical}`, handle: readable });
+    }
+  });
+
   it("uses the Instagram profile identity heading when it shows a display name", () => {
     const result = extractVisibleName({
       platform: "instagram",

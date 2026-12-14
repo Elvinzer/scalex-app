@@ -28,6 +28,22 @@ describe("CRM social identity normalization", () => {
     })).toMatchObject({ canonicalProfileUrl, normalizedHandle: encodedHandle, displayName: readableHandle, firstName: readableHandle });
   });
 
+  it.each([
+    ["l%E2%80%99iarchitect-agence-conseils-ia-2043bb38b", "l’iarchitect-agence-conseils-ia-2043bb38b", "l%e2%80%99iarchitect-agence-conseils-ia-2043bb38b"],
+    ["o%27connor", "o'connor", "o%27connor"],
+  ])("normalizes LinkedIn profile %s with an apostrophe", (encoded, readable, canonical) => {
+    for (const handle of [encoded, readable]) {
+      expect(normalizeCapturedProfile({
+        profileUrl: `https://www.linkedin.com/in/${encoded}/?trk=profile`,
+        handle,
+      })).toMatchObject({
+        canonicalProfileUrl: `https://linkedin.com/in/${canonical}`,
+        normalizedHandle: canonical,
+        displayName: readable,
+      });
+    }
+  });
+
   it("accepts the other profile platforms", () => {
     expect(normalizeProfileUrl("tiktok", "https://www.tiktok.com/@Marc.Lefebvre?lang=fr")).toBe("https://tiktok.com/@marc.lefebvre");
     expect(normalizeProfileUrl("x", "https://x.com/Marc.Lefebvre?lang=fr")).toBe("https://x.com/marc.lefebvre");

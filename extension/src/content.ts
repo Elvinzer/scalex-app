@@ -118,7 +118,7 @@ function minalySplitName(displayName: string): { firstName: string; lastName: st
 function minalyLinkedInHandle(segment: string): string | null {
   try {
     const handle = decodeURIComponent(segment).normalize("NFC").toLowerCase();
-    return /^[\p{L}\p{M}\p{N}_-]+$/u.test(handle) ? handle : null;
+    return /^[\p{L}\p{M}\p{N}_'’-]+$/u.test(handle) ? handle : null;
   } catch {
     return null;
   }
@@ -134,7 +134,7 @@ function minalyProfilePath(platform: MinalyExtensionPlatform, rawPath: string): 
   const section = parts[0]?.toLowerCase();
   const handle = minalyLinkedInHandle(parts[1] ?? "");
   if (section !== "in" || !handle) return null;
-  return { path: `/${section}/${encodeURIComponent(handle).toLowerCase()}`, handle };
+  return { path: `/${section}/${encodeURIComponent(handle).replace(/'/g, "%27").toLowerCase()}`, handle };
 }
 
 function minalyProfileAnchorPath(anchor: HTMLAnchorElement, hostname: string, platform: MinalyExtensionPlatform): { path: string; handle: string } | null {

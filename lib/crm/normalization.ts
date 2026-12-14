@@ -55,10 +55,14 @@ function hostnameFor(platform: ProfilePlatform): string {
 export function decodeLinkedInHandle(segment: string): string | null {
   try {
     const handle = decodeURIComponent(segment).normalize("NFC").toLowerCase();
-    return /^[\p{L}\p{M}\p{N}_-]+$/u.test(handle) ? handle : null;
+    return /^[\p{L}\p{M}\p{N}_'’-]+$/u.test(handle) ? handle : null;
   } catch {
     return null;
   }
+}
+
+function encodeLinkedInHandle(handle: string): string {
+  return encodeURIComponent(handle).replace(/'/g, "%27").toLowerCase();
 }
 
 function canonicalPath(platform: ProfilePlatform, url: URL): string | null {
@@ -75,7 +79,7 @@ function canonicalPath(platform: ProfilePlatform, url: URL): string | null {
     const section = parts[0]?.toLowerCase();
     const handle = decodeLinkedInHandle(parts[1] ?? "");
     if (!handle || !section || !["in", "company"].includes(section)) return null;
-    return `/${section}/${encodeURIComponent(handle).toLowerCase()}`;
+    return `/${section}/${encodeLinkedInHandle(handle)}`;
   }
 
   return `/${parts.join("/").toLowerCase()}`;
@@ -123,7 +127,7 @@ export function normalizeHandle(platform: CrmPlatform, handle: string): string {
     const segment = value.replace(/^(?:in|company)\//i, "").split(/[/?#]/)[0] ?? "";
     const decoded = decodeLinkedInHandle(segment);
     // Retain the existing CRM identity format for stored profiles and lookups.
-    return decoded ? encodeURIComponent(decoded).toLowerCase() : "";
+    return decoded ? encodeLinkedInHandle(decoded) : "";
   }
   return value.split(/[/?#]/)[0]?.toLowerCase() ?? "";
 }

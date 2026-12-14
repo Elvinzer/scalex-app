@@ -19,7 +19,7 @@ function minalySplitName(displayName) {
 function minalyLinkedInHandle(segment) {
     try {
         const handle = decodeURIComponent(segment).normalize("NFC").toLowerCase();
-        return /^[\p{L}\p{M}\p{N}_-]+$/u.test(handle) ? handle : null;
+        return /^[\p{L}\p{M}\p{N}_'’-]+$/u.test(handle) ? handle : null;
     }
     catch {
         return null;
@@ -37,7 +37,7 @@ function minalyProfilePath(platform, rawPath) {
     const handle = minalyLinkedInHandle(parts[1] ?? "");
     if (section !== "in" || !handle)
         return null;
-    return { path: `/${section}/${encodeURIComponent(handle).toLowerCase()}`, handle };
+    return { path: `/${section}/${encodeURIComponent(handle).replace(/'/g, "%27").toLowerCase()}`, handle };
 }
 function minalyProfileAnchorPath(anchor, hostname, platform) {
     const href = anchor.getAttribute("href");
