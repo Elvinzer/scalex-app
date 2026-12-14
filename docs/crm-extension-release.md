@@ -27,12 +27,17 @@ La release `0.3.20` ajoute un raccourci direct vers la fiche CRM dans les chats
 LinkedIn quand le destinataire correspond à un lead connu. Les fils dont
 l’identité ne peut pas être confirmée ne montrent pas ce raccourci.
 
+La release `0.3.23` transmet à l’extension toutes les colonnes du pipeline CRM,
+y compris les colonnes personnalisées et les issues configurées. Elle corrige
+le décalage où le code supportait déjà ces colonnes, mais où les extensions
+installées restaient en `0.3.22` et ne recevaient donc pas la mise à jour.
+
 ## Préparer une release
 
 1. Augmenter `version` dans `extension/manifest.json` et reprendre la même
    version dans `extension/release.json`. Mettre `lastUpdatedAt` à l’heure de
    préparation de la release, au format ISO 8601 UTC.
-2. Lancer `CRM_EXTENSION_PREVIOUS_VERSION=0.2.0 npm run extension:package` avec la version réellement publiée précédente.
+2. Lancer `CRM_EXTENSION_PREVIOUS_VERSION=<version précédente réellement publiée> npm run extension:package`.
 3. Vérifier `public/downloads/minaly-crm-vX.Y.Z.zip` et son contenu.
 4. Tester l’extension depuis le ZIP ou le dossier compilé.
 5. Publier le ZIP versionné dans le Chrome Web Store depuis le compte éditeur.

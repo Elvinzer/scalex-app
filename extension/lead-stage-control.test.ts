@@ -51,6 +51,29 @@ function createElement(tagName: string): TestElement {
 }
 
 describe("CRM extension lead stage control", () => {
+  it("passes all configured CRM columns into the known-lead response", () => {
+    const columns = [
+      { id: "first_message_sent", name: "Premier contact", role: null, stage: "first_message_sent" },
+      { id: "conversation_in_progress", name: "Conversation", role: null, stage: "conversation_in_progress" },
+      { id: "column-demo", name: "Démo planifiée", role: null, stage: null },
+      { id: "column-proposal", name: "Proposition envoyée", role: null, stage: null },
+      { id: "column-won", name: "Clients", role: "sold", stage: null },
+      { id: "column-lost", name: "Perdus", role: "lost", stage: null },
+    ];
+    const context = createContext({ URL });
+    runInContext(contentSource.slice(0, mountCode), context);
+    const response = {
+      data: { kind: "known", accountId: "account-1", crmUrl: "https://www.minaly.io", pipelineColumns: columns },
+      resolution: { kind: "known", lead: { id: "lead-1", displayName: "Elliot Parment", stage: "first_message_sent", outcome: "none" } },
+    };
+
+    const result = runInContext(`minalyReadResolution(${JSON.stringify(response)})`, context) as {
+      resolution: { columns: unknown[] };
+    };
+
+    expect(result.resolution.columns).toEqual(columns);
+  });
+
   it("saves the selected stage for an existing lead", () => {
     let update: unknown;
     const context = createContext({
